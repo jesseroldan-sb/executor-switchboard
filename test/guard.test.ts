@@ -140,6 +140,25 @@ describe("limits", () => {
     expect(state(message.id)).toMatchObject({ limit: { max: 2 }, limit_source: "channel" });
   });
 
+  it("keeps a strict channel's limit however many new threads the exchange moves through", async () => {
+    globalLimit(0);
+    createChannel(b.env, { name: "tight", max_autonomous_turns: 1 });
+    createChannel(b.env, { name: "open", max_autonomous_turns: 0 });
+    const thread = await kickOff();
+    await b.say("ping", "tight", "@pong one");
+    const before = b.calls.length;
+    const { message } = await b.say("pong", "general", "@ping two");
+    expect(b.calls).toHaveLength(before);
+    expect(state(message.id)).toMatchObject({ limit: { max: 1 }, remaining_turns: 0 });
+    expect(state(thread)).toMatchObject({ limit: { unlimited: true } });
+
+    updateChannel(b.env, { channel: "tight", max_autonomous_turns: 3 });
+    const third = (await b.say("pong", "open", "@ping three")).message.id;
+    const fourth = (await b.say("ping", "general", "@pong four")).message.id;
+    expect(b.calls).toHaveLength(before + 2);
+    expect([state(third), state(fourth)]).toMatchObject([{ limit: { max: 3 } }, { limit: { max: 3 }, remaining_turns: 0 }]);
+  });
+
   it("leaves DMs and existing threads to their own limit and pause", async () => {
     globalLimit(1);
     const old = await kickOff();

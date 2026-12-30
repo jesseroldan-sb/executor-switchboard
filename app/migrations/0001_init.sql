@@ -51,6 +51,7 @@ CREATE TABLE threads (
   id TEXT PRIMARY KEY NOT NULL,
   conversation_id TEXT NOT NULL,
   guard_id TEXT NOT NULL,
+  limited_by TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
 CREATE INDEX threads_guard ON threads (guard_id);

@@ -17,7 +17,7 @@ type Row = {
   paused_at: number | null;
   thread_max: number | null;
   channel_max: number | null;
-  home_max: number | null;
+  limiting_maxes: string;
   global_max: number;
   held: number;
 };
@@ -31,9 +31,11 @@ export interface GuardedThread {
   readonly held: number;
 }
 
-/** A thread that shares another channel's guard obeys both channels' limits, or a looser channel would be a way out. */
-const limitOf = ({ thread_max: thread, channel_max, home_max, global_max: global }: Row) =>
-  stricter(resolveLimit({ thread, channel: channel_max, global }), resolveLimit({ thread, channel: home_max, global }));
+/** A thread obeys the limit of every channel its exchange came through, or a looser channel would be a way out. */
+const limitOf = ({ thread_max: thread, channel_max, limiting_maxes, global_max: global }: Row) =>
+  [channel_max, ...(JSON.parse(limiting_maxes) as (number | null)[])]
+    .map((channel) => resolveLimit({ thread, channel, global }))
+    .reduce(stricter);
 
 const toThread = (row: Row): GuardedThread => ({
   id: row.id,
@@ -55,14 +57,13 @@ export const loadThreads = (sql: SqlReader, ids: readonly string[]): GuardedThre
     .exec<Row>(
       `SELECT t.id, t.conversation_id, t.guard_id, c.kind, c.name, c.archived_at,
          g.turns_used, g.bonus_turns, g.paused_at, g.max_turns AS thread_max,
-         c.max_turns AS channel_max, home.max_turns AS home_max, s.default_max_turns AS global_max,
+         c.max_turns AS channel_max, s.default_max_turns AS global_max,
+         (SELECT json_group_array(max_turns) FROM conversations WHERE id IN (SELECT value FROM json_each(t.limited_by))) AS limiting_maxes,
          (SELECT COUNT(*) FROM deliveries d JOIN threads s ON s.id = d.thread_id WHERE s.guard_id = t.guard_id AND d.status = 'held'
             AND (s.id = t.id OR d.held_reason = 'paused')) AS held
        FROM threads t
        JOIN conversations c ON c.id = t.conversation_id
        JOIN guards g ON g.id = t.guard_id
-       JOIN threads first ON first.id = g.id
-       JOIN conversations home ON home.id = first.conversation_id
        JOIN settings s ON s.id = 1
        WHERE t.id IN (SELECT value FROM json_each(?))`,
       JSON.stringify(ids),

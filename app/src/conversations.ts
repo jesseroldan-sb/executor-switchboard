@@ -181,7 +181,14 @@ export const createDm = (env: Env, participants: readonly string[]): Dm => {
     if (existing === undefined) {
       tx.exec("INSERT INTO conversations (id, kind, members_key, created_at) VALUES (?, 'dm', ?, ?)", dm, key, env.now());
       tx.exec("INSERT INTO guards (id) VALUES (?)", dm);
-      tx.exec("INSERT INTO threads (id, conversation_id, guard_id, created_at) VALUES (?, ?, ?, ?)", dm, dm, dm, env.now());
+      tx.exec(
+        "INSERT INTO threads (id, conversation_id, guard_id, limited_by, created_at) VALUES (?, ?, ?, json_array(?), ?)",
+        dm,
+        dm,
+        dm,
+        dm,
+        env.now(),
+      );
     }
     for (const handle of handles) tx.exec("INSERT OR IGNORE INTO members (conversation_id, handle) VALUES (?, ?)", dm, handle);
     return dm;

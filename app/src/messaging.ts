@@ -34,25 +34,32 @@ const LINEAGE_MS = 15 * 60_000;
 const POLL_MS = 500;
 
 /**
- * A new thread shares the guard of the thread that woke its author moments ago. Otherwise bots could
- * dodge the turn limit, and a pause, by opening threads instead of replying.
+ * A new thread shares the guard of the thread that woke its author moments ago, and the channels that
+ * limit it. Otherwise bots could dodge the turn limit, and a pause, by opening threads instead of replying.
  */
-const guardForNewThread = (tx: SqlTransaction, id: string, author: Author, now: number): string => {
+const openThread = (tx: SqlTransaction, id: string, conversationId: string, author: Author, now: number) => {
   const [origin] =
     author.kind === "owner"
       ? []
       : tx
-          .exec<{ guard_id: string }>(
-            `SELECT t.guard_id FROM deliveries d JOIN threads t ON t.id = d.thread_id
+          .exec<{ guard_id: string; limited_by: string }>(
+            `SELECT t.guard_id, t.limited_by FROM deliveries d JOIN threads t ON t.id = d.thread_id
              WHERE d.agent = ? AND (d.attempts > 0 OR (d.status = 'pending' AND d.claimed_at IS NOT NULL)) AND d.updated_at >= ?
              ORDER BY d.updated_at DESC, d.seq DESC LIMIT 1`,
             author.handle,
             now - LINEAGE_MS,
           )
           .toArray();
-  if (origin !== undefined) return origin.guard_id;
-  tx.exec("INSERT INTO guards (id) VALUES (?)", id);
-  return id;
+  if (origin === undefined) tx.exec("INSERT INTO guards (id) VALUES (?)", id);
+  const limitedBy = new Set([conversationId, ...(origin === undefined ? [] : (JSON.parse(origin.limited_by) as string[]))]);
+  tx.exec(
+    "INSERT INTO threads (id, conversation_id, guard_id, limited_by, created_at) VALUES (?, ?, ?, ?, ?)",
+    id,
+    conversationId,
+    origin?.guard_id ?? id,
+    JSON.stringify([...limitedBy]),
+    now,
+  );
 };
 
 const chargeTurn = (tx: SqlTransaction, guardId: string) => tx.exec("UPDATE guards SET turns_used = turns_used + 1 WHERE id = ?", guardId);
@@ -61,13 +68,7 @@ const locateThread = (tx: SqlTransaction, post: Post, messageId: string, now: nu
   if ("threadId" in post.target) return requireThread(tx, post.target.threadId);
   const conversation = requireConversation(tx, post.target.channel);
   if (conversation.kind === "dm") return requireThread(tx, conversation.id);
-  tx.exec(
-    "INSERT INTO threads (id, conversation_id, guard_id, created_at) VALUES (?, ?, ?, ?)",
-    messageId,
-    conversation.id,
-    guardForNewThread(tx, messageId, post.author, now),
-    now,
-  );
+  openThread(tx, messageId, conversation.id, post.author, now);
   return requireThread(tx, messageId);
 };
 

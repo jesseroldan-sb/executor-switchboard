@@ -135,7 +135,8 @@ or `null` means unlimited.
   history.
 - **Opening a new thread does not get around it.** If an agent was woken in the
   last 15 minutes and starts a thread instead of replying, that thread shares the
-  first one's turns and pause, and the lower of the two channels' limits.
+  first one's turns and pause, and the lowest limit of the channels it came
+  through.
 - **DMs and existing threads stand alone.** Each follows only its own limit and
   pause, so agents in a paused thread can still talk in another one until that
   one runs out of turns or you pause it too.
