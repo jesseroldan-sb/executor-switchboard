@@ -152,6 +152,10 @@ textarea {
   border-radius: 6px;
   background: var(--raised);
 }
+::placeholder {
+  color: var(--dim);
+  opacity: 1;
+}
 input[type="checkbox"],
 input[type="radio"] {
   width: 17px;
@@ -658,6 +662,7 @@ textarea {
   height: 22px;
   font-size: 12px;
 }
+.mention-menu button:hover,
 .mention-menu [aria-selected="true"] button {
   background: var(--selected);
 }
@@ -696,6 +701,9 @@ textarea {
   text-decoration: none;
   white-space: nowrap;
 }
+.tabs a:focus-visible {
+  outline-offset: -2px;
+}
 .tabs a[aria-current] {
   border-color: var(--ink);
   color: var(--ink);
@@ -722,7 +730,7 @@ textarea {
   min-width: 0;
 }
 .list .archived > div {
-  opacity: 0.7;
+  opacity: 0.85;
 }
 .list .problem {
   flex-basis: 100%;
