@@ -675,7 +675,7 @@ textarea {
 .settings-header {
   margin-bottom: 22px;
 }
-.settings-header .back {
+.page .back {
   display: none;
 }
 .settings-header nav {
@@ -798,6 +798,7 @@ legend {
 
 .filters {
   display: flex;
+  flex-wrap: wrap;
   gap: 14px;
   margin-bottom: 14px;
 }
@@ -878,7 +879,7 @@ legend {
     min-height: 44px;
   }
   .pane-header .back,
-  .settings-header .back {
+  .page .back {
     display: inline-block;
   }
   .pane-header,

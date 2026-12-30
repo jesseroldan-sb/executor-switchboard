@@ -65,7 +65,10 @@ export const Composer = ({
     setQuery(undefined);
     setMissed([]);
     const ok = await post.run(async () => setMissed((await postAsOwner({ ...target, text: sent })).unknown_mentions));
-    if (!ok) setText((current) => current || sent);
+    if (ok) return;
+    const kept = [sent, drafts.get(key)].filter(Boolean).join("\n\n");
+    drafts.set(key, kept);
+    setText(kept);
   };
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return;

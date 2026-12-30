@@ -1,10 +1,11 @@
-import { StrictMode, useState } from "react";
+import { StrictMode, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { useBoard, type BoardRequest } from "./api.js";
 import { ChannelView, DmView } from "./Conversation.js";
 import type { LogFilter } from "./DeliveryLog.js";
 import { NewDm } from "./NewDm.js";
-import { href, useRoute, type Route } from "./route.js";
+import { BackToMessages } from "./parts.js";
+import { href, NEW, useRoute, type Route } from "./route.js";
 import { Settings } from "./Settings.js";
 import { Sidebar } from "./Sidebar.js";
 import "./style.css";
@@ -21,19 +22,27 @@ const requestFor = (route: Route, home: string | undefined, pages: Pages, log: L
   return { channel: at(id, pages), ...(route.page === "conversation" && route.thread && { thread: at(route.thread, pages) }) };
 };
 
+const phone = matchMedia("(max-width: 720px)");
+const watchPhone = (changed: () => void) => {
+  phone.addEventListener("change", changed);
+  return () => phone.removeEventListener("change", changed);
+};
+
 const App = () => {
   const route = useRoute();
+  // why: a phone shows only the list at home, so opening the first channel behind it would mark it read unseen.
+  const listOnly = useSyncExternalStore(watchPhone, () => phone.matches) && route.page === "home";
   const [pages, setPages] = useState<Pages>({});
   const [log, setLog] = useState<LogFilter>({});
   const [home, setHome] = useState<string>();
-  const { board, loading, error } = useBoard(requestFor(route, home, pages, log));
+  const { board, loading, error } = useBoard(requestFor(route, listOnly ? undefined : home, pages, log));
   if (board === undefined) return <p className="splash">{error ? `Switchboard could not load. ${error}` : "Connecting…"}</p>;
   const { channels, dms, feed, thread } = board;
   const first = (
     channels.find((channel) => channel.name === "general" && !channel.archived) ?? channels.find((channel) => !channel.archived)
   )?.id;
   if (first !== home) setHome(first);
-  const id = route.page === "conversation" ? route.id : first;
+  const id = route.page === "conversation" ? route.id : listOnly ? undefined : first;
   const channel = channels.find((item) => item.id === id);
   const dm = dms.find((item) => item.id === id);
   const status = { loading, error };
@@ -88,9 +97,10 @@ const App = () => {
         />
       ) : (
         <main className="page">
+          <BackToMessages />
           <h1>That conversation is not here</h1>
           <p>
-            The link may be old. Pick a channel, or <a href={href({ page: "settings", tab: "channels", edit: "new" })}>add one</a>.
+            The link may be old. Pick a channel, or <a href={href({ page: "settings", tab: "channels", edit: NEW })}>add one</a>.
           </p>
         </main>
       )}

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createDm, useAction, type Directory } from "./api.js";
-import { Jack, Problem } from "./parts.js";
-import { go, href } from "./route.js";
+import { BackToMessages, Jack, Problem } from "./parts.js";
+import { go, href, NEW } from "./route.js";
 
 export const NewDm = ({ directory }: { directory: Directory }) => {
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
@@ -10,10 +10,11 @@ export const NewDm = ({ directory }: { directory: Directory }) => {
     setChosen(new Set(chosen.has(handle) ? [...chosen].filter((other) => other !== handle) : [...chosen, handle]));
   return (
     <main className="page">
+      <BackToMessages />
       <h1>New DM</h1>
       {directory.agents.length === 0 ? (
         <p>
-          There are no agents to message yet. <a href={href({ page: "settings", tab: "agents", edit: "new" })}>Add an agent</a>.
+          There are no agents to message yet. <a href={href({ page: "settings", tab: "agents", edit: NEW })}>Add an agent</a>.
         </p>
       ) : (
         <form

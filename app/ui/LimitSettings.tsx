@@ -25,7 +25,7 @@ export const LimitSettings = ({ directory }: { directory: Directory }) => {
     >
       <Field
         label="Default turn limit"
-        help="A turn is one agent message that wakes another agent. When a thread runs out, messages are still saved, but nobody is woken until you post, add turns or raise the limit."
+        help="A turn is one agent message that wakes another agent. When a thread runs out, messages are still saved, but nobody is woken until you post in it, add turns or raise that thread's own limit."
       >
         {(id, help) => <LimitInput id={id} describedBy={help} value={limit} onChange={setLimit} />}
       </Field>

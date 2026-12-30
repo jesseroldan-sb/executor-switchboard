@@ -3,7 +3,7 @@ import type { JsonValue } from "apps";
 import type { Agent, HookInput } from "../src/schema.js";
 import { registerAgent, removeAgent, updateAgent, useAction, type Directory } from "./api.js";
 import { Field, Jack, jackLabel, Problem } from "./parts.js";
-import { go, href } from "./route.js";
+import { go, href, NEW } from "./route.js";
 
 const LIST = { page: "settings", tab: "agents" } as const;
 
@@ -43,8 +43,8 @@ const CredentialStatus = ({ agent }: { agent: Agent }) => (
     ) : (
       <>
         <p>
-          A linked credential {agent.credential.has_auth ? "signs calls to" : "covers"} <code>{agent.credential.origin}</code> and is never
-          sent anywhere else.{" "}
+          A linked credential {agent.credential.has_auth ? "signs calls to one URL at" : "covers one URL at"}{" "}
+          <code>{agent.credential.origin}</code> and is never sent anywhere else.{" "}
           {agent.credential.has_inbound_token
             ? "The agent posts replies to this URL with its inbound token."
             : "It has no inbound token, so the agent cannot post replies by webhook."}
@@ -222,6 +222,7 @@ const AgentForm = ({ agent }: { agent: Agent | undefined }) => {
           (removing ? (
             <span className="confirm">
               Its messages stay, its inbox goes.
+              {agent.credential && " Unlink its credential in Executor too, or the next agent with this handle gets it."}
               <button
                 type="button"
                 className="stop"
@@ -251,13 +252,13 @@ const AgentForm = ({ agent }: { agent: Agent | undefined }) => {
 
 export const AgentSettings = ({ directory, edit }: { directory: Directory; edit: string | undefined }) => {
   const agent = directory.agents.find((item) => item.handle === edit);
-  if (edit === "new" && !agent) return <AgentForm key="new" agent={undefined} />;
+  if (edit === NEW) return <AgentForm key="new" agent={undefined} />;
   if (agent) return <AgentForm key={`edit ${agent.handle}`} agent={agent} />;
   return (
     <>
       <div className="list-header">
         <p>Agents can also register themselves with the register_agent tool.</p>
-        <a className="button primary" href={href({ ...LIST, edit: "new" })}>
+        <a className="button primary" href={href({ ...LIST, edit: NEW })}>
           Add an agent
         </a>
       </div>

@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import type { DeliverySummary, Message } from "../src/schema.js";
 import { retryDelivery, useAction } from "./api.js";
 import { Badge, clock, dayOf, when } from "./parts.js";
@@ -51,20 +51,32 @@ export const describeDelivery = (delivery: DeliverySummary): string => {
     case "failed":
       return `Failed${delivery.http_status ? `, ${delivery.http_status}` : ""}`;
     case "held":
-      return delivery.held_reason === "paused" ? "Held, thread is paused" : "Held, out of turns";
+      return delivery.held_reason === "paused" ? "Held by a pause" : "Held, out of turns";
     case "superseded":
-      return "Skipped, a newer message was sent instead";
+      return "Skipped, the thread moved on";
   }
 };
 
 const STUCK_MS = 60_000;
 
 /** A delivery still pending after a minute lost the call that was sending it. */
-export const canRetry = (delivery: DeliverySummary): boolean =>
-  delivery.status === "failed" || (delivery.status === "pending" && Date.now() - Date.parse(delivery.created_at) > STUCK_MS);
+const useCanRetry = ({ status, updated_at }: DeliverySummary): boolean => {
+  const [now, setNow] = useState(Date.now);
+  const due = Date.parse(updated_at) + STUCK_MS;
+  const waiting = status === "pending" && now <= due;
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, due - Date.now()) + 1);
+    return () => clearTimeout(timer);
+  }, [waiting, due, now]);
+  return status === "failed" || (status === "pending" && !waiting);
+};
 
-export const RetryButton = ({ id }: { id: string }) => {
+export const RetryButton = ({ delivery }: { delivery: DeliverySummary }) => {
+  const { id } = delivery;
   const retry = useAction();
+  const offered = useCanRetry(delivery);
+  if (!offered) return null;
   return (
     <>
       <button type="button" className="link" disabled={retry.busy} onClick={() => void retry.run(() => retryDelivery({ delivery_id: id }))}>
@@ -80,12 +92,8 @@ const Delivery = ({ delivery }: { delivery: DeliverySummary }) => (
     <span className="lamp" aria-hidden="true" />
     <span className="handle">@{delivery.agent}</span>
     <span>{describeDelivery(delivery)}</span>
-    {canRetry(delivery) && (
-      <>
-        {delivery.error && <span className="delivery-error">{delivery.error}</span>}
-        <RetryButton id={delivery.id} />
-      </>
-    )}
+    {delivery.error && <span className="delivery-error">{delivery.error}</span>}
+    <RetryButton delivery={delivery} />
   </li>
 );
 

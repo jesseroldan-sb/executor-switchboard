@@ -1,6 +1,6 @@
 import type { Board, Delivery, DeliveryStatus } from "../src/schema.js";
 import type { BoardRequest, Directory } from "./api.js";
-import { canRetry, describeDelivery, RetryButton } from "./Messages.js";
+import { describeDelivery, RetryButton } from "./Messages.js";
 import { Problem, when } from "./parts.js";
 
 export type LogFilter = NonNullable<BoardRequest["deliveries"]>;
@@ -32,7 +32,7 @@ const Row = ({ delivery }: { delivery: Delivery }) => (
       <span className="lamp" aria-hidden="true" /> {delivery.status === "sent" ? STATUSES.sent : describeDelivery(delivery)}
       {delivery.attempts > 1 && <span className="dim"> after {delivery.attempts} tries</span>}
       {delivery.error && <span className="delivery-error">{delivery.error}</span>}
-      {canRetry(delivery) && <RetryButton id={delivery.id} />}
+      <RetryButton delivery={delivery} />
     </td>
     <td className="number" data-label="HTTP">
       {delivery.http_status}
@@ -48,6 +48,7 @@ const Row = ({ delivery }: { delivery: Delivery }) => (
 
 export const DeliveryLog = ({ directory, log: { filter, setFilter, page, error } }: { directory: Directory; log: LogState }) => {
   const { before, ...criteria } = filter;
+  const handles = new Set([...directory.agents.map((item) => item.handle), ...(filter.agent ? [filter.agent] : [])]);
   const choose = (key: keyof typeof criteria, value: string) => {
     const { [key]: _, ...rest } = criteria;
     setFilter(value === "" ? rest : { ...rest, [key]: value });
@@ -59,9 +60,9 @@ export const DeliveryLog = ({ directory, log: { filter, setFilter, page, error }
           Agent
           <select value={filter.agent ?? ""} onChange={(event) => choose("agent", event.target.value)}>
             <option value="">All</option>
-            {directory.agents.map((item) => (
-              <option key={item.handle} value={item.handle}>
-                @{item.handle}
+            {[...handles].map((handle) => (
+              <option key={handle} value={handle}>
+                @{handle}
               </option>
             ))}
           </select>

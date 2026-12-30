@@ -84,3 +84,10 @@ export const dayOf = (iso: string): string =>
   new Date(iso).toDateString() === today()
     ? "Today"
     : new Date(iso).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
+
+/** Shown on phones, where a page hides the list of conversations. */
+export const BackToMessages = () => (
+  <a className="back" href="#/">
+    Back to messages
+  </a>
+);

@@ -3,6 +3,7 @@ import { AgentSettings } from "./AgentSettings.js";
 import { ChannelSettings } from "./ChannelSettings.js";
 import { DeliveryLog, type LogState } from "./DeliveryLog.js";
 import { LimitSettings } from "./LimitSettings.js";
+import { BackToMessages } from "./parts.js";
 import { href, settingsTabs, type SettingsTab } from "./route.js";
 
 const LABELS: Record<SettingsTab, string> = { agents: "Agents", channels: "Channels", limits: "Turn limits", deliveries: "Delivery log" };
@@ -20,9 +21,7 @@ export const Settings = ({
 }) => (
   <main className="page">
     <header className="settings-header">
-      <a className="back" href="#/">
-        Back to messages
-      </a>
+      <BackToMessages />
       <h1>Settings</h1>
       <nav aria-label="Settings">
         {settingsTabs.map((name) => (

@@ -75,52 +75,54 @@ export const GuardPanel = ({ thread, inherited }: { thread: ThreadState; inherit
           )}
         </p>
       </div>
-      <div className="guard-controls">
-        {thread.paused ? (
-          <button
-            type="button"
-            className="primary"
-            disabled={guard.busy}
-            onClick={() => void guard.run(() => resumeThread({ thread_id: thread.id }))}
-          >
-            Resume
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="stop"
-            disabled={guard.busy}
-            onClick={() => void guard.run(() => pauseThread({ thread_id: thread.id }))}
-          >
-            Pause
-          </button>
-        )}
-        {!thread.limit.unlimited && (
-          <form
-            className="add-turns"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void guard.run(() => addTurns({ thread_id: thread.id, turns }));
-            }}
-          >
-            <button type="submit" disabled={guard.busy}>
-              Add turns
+      {!thread.archived && (
+        <div className="guard-controls">
+          {thread.paused ? (
+            <button
+              type="button"
+              className="primary"
+              disabled={guard.busy}
+              onClick={() => void guard.run(() => resumeThread({ thread_id: thread.id }))}
+            >
+              Resume
             </button>
-            <input
-              type="number"
-              aria-label="How many turns to add"
-              min={1}
-              max={1_000_000}
-              required
-              value={turns || ""}
-              onChange={(event) => setTurns(Math.trunc(event.target.valueAsNumber) || 0)}
-            />
-          </form>
-        )}
-        <button type="button" aria-expanded={editing} title={SOURCE[thread.limit_source]} onClick={() => setEditing(!editing)}>
-          Limit: {sayLimit(thread.limit).toLowerCase()}
-        </button>
-      </div>
+          ) : (
+            <button
+              type="button"
+              className="stop"
+              disabled={guard.busy}
+              onClick={() => void guard.run(() => pauseThread({ thread_id: thread.id }))}
+            >
+              Pause
+            </button>
+          )}
+          {!thread.limit.unlimited && (
+            <form
+              className="add-turns"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void guard.run(() => addTurns({ thread_id: thread.id, turns }));
+              }}
+            >
+              <button type="submit" disabled={guard.busy}>
+                Add turns
+              </button>
+              <input
+                type="number"
+                aria-label="How many turns to add"
+                min={1}
+                max={1_000_000}
+                required
+                value={turns || ""}
+                onChange={(event) => setTurns(Math.trunc(event.target.valueAsNumber) || 0)}
+              />
+            </form>
+          )}
+          <button type="button" aria-expanded={editing} title={SOURCE[thread.limit_source]} onClick={() => setEditing(!editing)}>
+            Limit: {sayLimit(thread.limit).toLowerCase()}
+          </button>
+        </div>
+      )}
       <Problem>{guard.error}</Problem>
       {editing && <LimitForm thread={thread} inherited={inherited} onDone={() => setEditing(false)} />}
     </section>

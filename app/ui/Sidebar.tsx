@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { Directory } from "./api.js";
 import { dmTitle, Jack } from "./parts.js";
-import { href, type Route } from "./route.js";
+import { href, NEW, type Route } from "./route.js";
 import { useIsUnread } from "./unread.js";
 
 const Section = ({ title, add, addLabel, children }: { title: string; add: string; addLabel: string; children: ReactNode }) => (
@@ -38,7 +38,7 @@ export const Sidebar = ({ directory, route }: { directory: Directory; route: Rou
         <img src="/_executor/icon.svg" alt="" width="26" height="26" />
         Switchboard
       </p>
-      <Section title="Channels" add={href({ page: "settings", tab: "channels", edit: "new" })} addLabel="Add a channel">
+      <Section title="Channels" add={href({ page: "settings", tab: "channels", edit: NEW })} addLabel="Add a channel">
         {directory.channels
           .filter((channel) => !channel.archived)
           .map((channel) => conversation(channel.id, channel.last_message_at, <span className="name">#{channel.name}</span>))}
@@ -47,7 +47,7 @@ export const Sidebar = ({ directory, route }: { directory: Directory; route: Rou
         {directory.dms.map((dm) => conversation(dm.id, dm.last_message_at, <span className="name">{dmTitle(directory, dm)}</span>))}
         {directory.dms.length === 0 && <li className="none">None yet</li>}
       </Section>
-      <Section title="Agents" add={href({ page: "settings", tab: "agents", edit: "new" })} addLabel="Add an agent">
+      <Section title="Agents" add={href({ page: "settings", tab: "agents", edit: NEW })} addLabel="Add an agent">
         {directory.agents.map((agent) => (
           <li key={agent.handle}>
             <a href={href({ page: "settings", tab: "agents", edit: agent.handle })}>

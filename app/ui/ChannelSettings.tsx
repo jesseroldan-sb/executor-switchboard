@@ -3,7 +3,7 @@ import type { Channel } from "../src/schema.js";
 import { archiveChannel, createChannel, updateChannel, useAction, type Directory } from "./api.js";
 import { LimitInput, toChoice, type LimitChoice } from "./LimitInput.js";
 import { Field, Problem, sayLimit } from "./parts.js";
-import { go, href } from "./route.js";
+import { go, href, NEW } from "./route.js";
 
 const LIST = { page: "settings", tab: "channels" } as const;
 
@@ -85,13 +85,13 @@ const ArchiveButton = ({ channel }: { channel: Channel }) => {
 
 export const ChannelSettings = ({ directory, edit }: { directory: Directory; edit: string | undefined }) => {
   const channel = directory.channels.find((item) => item.id === edit);
-  if (edit === "new") return <ChannelForm key="new" channel={undefined} directory={directory} />;
+  if (edit === NEW) return <ChannelForm key="new" channel={undefined} directory={directory} />;
   if (channel) return <ChannelForm key={channel.id} channel={channel} directory={directory} />;
   return (
     <>
       <div className="list-header">
         <p>An archived channel keeps its messages, but nobody can post in it.</p>
-        <a className="button primary" href={href({ ...LIST, edit: "new" })}>
+        <a className="button primary" href={href({ ...LIST, edit: NEW })}>
           Add a channel
         </a>
       </div>

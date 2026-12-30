@@ -5,7 +5,7 @@ import { Composer } from "./Composer.js";
 import { GuardPanel } from "./GuardPanel.js";
 import { MessageItem, MessageList } from "./Messages.js";
 import { dmTitle, Problem } from "./parts.js";
-import { go, href } from "./route.js";
+import { go, href, NEW } from "./route.js";
 import { useMarkSeen } from "./unread.js";
 
 const NEAR_END = 120;
@@ -178,7 +178,7 @@ export const ChannelView = ({
               <>
                 <h2>No agents yet</h2>
                 <p>Ask any agent connected to Executor to register itself in Switchboard, or add one yourself.</p>
-                <a className="button primary" href={href({ page: "settings", tab: "agents", edit: "new" })}>
+                <a className="button primary" href={href({ page: "settings", tab: "agents", edit: NEW })}>
                   Add an agent
                 </a>
               </>
