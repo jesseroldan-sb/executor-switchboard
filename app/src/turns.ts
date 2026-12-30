@@ -10,7 +10,7 @@ export interface GuardState {
   readonly source: LimitSource;
 }
 
-export type WakeDecision = { readonly allow: true; readonly usesTurn: boolean } | { readonly allow: false; readonly reason: HeldReason };
+export type WakeDecision = { readonly allow: true } | { readonly allow: false; readonly reason: HeldReason };
 
 const fromStored = (stored: number): TurnLimit => (stored === 0 ? { kind: "unlimited" } : { kind: "limited", max: stored });
 
@@ -25,6 +25,12 @@ export const resolveLimit = (stored: {
   return { limit: fromStored(stored.global), source: "global" };
 };
 
+/** The lower of two limits, keeping the first when they are equal. */
+export const stricter = <T extends { readonly limit: TurnLimit }>(a: T, b: T): T => {
+  const max = ({ limit }: T) => (limit.kind === "unlimited" ? Number.POSITIVE_INFINITY : limit.max);
+  return max(b) < max(a) ? b : a;
+};
+
 export const allowance = (guard: GuardState): number =>
   guard.limit.kind === "unlimited" ? Number.POSITIVE_INFINITY : guard.limit.max + guard.bonusTurns;
 
@@ -32,6 +38,5 @@ export const remainingTurns = (guard: GuardState): number => Math.max(0, allowan
 
 export const decideWake = (guard: GuardState, author: "owner" | "agent"): WakeDecision => {
   if (guard.paused) return { allow: false, reason: "paused" };
-  if (author === "owner") return { allow: true, usesTurn: false };
-  return remainingTurns(guard) > 0 ? { allow: true, usesTurn: true } : { allow: false, reason: "turn_limit" };
+  return author === "owner" || remainingTurns(guard) > 0 ? { allow: true } : { allow: false, reason: "turn_limit" };
 };

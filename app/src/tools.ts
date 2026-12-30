@@ -1,5 +1,5 @@
 import { array, mutation, query, router, type Infer, type Schema } from "apps";
-import { listAgents, registerAgent, removeAgent, requireAgent, updateAgent } from "./agents.js";
+import { listAgents, registerAgent, removeAgent, updateAgent } from "./agents.js";
 import { getBoard } from "./board.js";
 import { archiveChannel, createChannel, createDm, listChannels, listDms, updateChannel } from "./conversations.js";
 import { retryDelivery, sendDeferred } from "./delivery.js";
@@ -8,7 +8,7 @@ import { addTurns, pauseThread, post, resumeThread, setThreadLimit, type Target 
 import { readEnv, writeEnv, type Env, type ReadContext, type WriteContext } from "./requirements.js";
 import * as shape from "./schema.js";
 import { showSettings, updateSettings } from "./settings.js";
-import { getThread, listDeliveries, listMessages, readInbox } from "./views.js";
+import { checkInbox, getThread, listDeliveries, listMessages } from "./views.js";
 
 interface Outcome<T> {
   readonly ok: boolean;
@@ -68,7 +68,12 @@ export const update_agent = change(
   updateAgent,
 );
 export const remove_agent = change(
-  { description: "Remove an agent. Its messages stay.", input: shape.inputs.agentHandle, output: shape.Removed },
+  {
+    description:
+      "Remove an agent. Its messages stay. A credential linked for it stays in Executor and would apply to the next agent with this handle, so ask the owner to unlink it.",
+    input: shape.inputs.agentHandle,
+    output: shape.Removed,
+  },
   (env, { handle }) => removeAgent(env, handle),
 );
 
@@ -189,18 +194,7 @@ export const check_inbox = change(
     input: shape.inputs.checkInbox,
     output: shape.Inbox,
   },
-  (env, input) => {
-    const { handle } = requireAgent(env.sql, input.agent_handle);
-    const inbox = readInbox(env.sql, handle, { unreadOnly: input.unread_only ?? true, limit: input.limit ?? 25 });
-    if (input.mark_read)
-      env.sql.exec(
-        "UPDATE inbox SET read_at = ? WHERE agent = ? AND read_at IS NULL AND message_seq IN (SELECT value FROM json_each(?))",
-        env.now(),
-        handle,
-        JSON.stringify(inbox.items.map((item) => item.message.seq)),
-      );
-    return inbox;
-  },
+  checkInbox,
 );
 
 export const pause_thread = change(
@@ -213,7 +207,7 @@ export const pause_thread = change(
 );
 export const resume_thread = change(
   {
-    description: "Resume a paused thread and send the newest held wake-up to each agent, within the turn limit.",
+    description: "Resume a paused thread and send the newest held wake-up per agent and thread, within the turn limit.",
     input: shape.inputs.thread,
     output: shape.ReleaseResult,
   },

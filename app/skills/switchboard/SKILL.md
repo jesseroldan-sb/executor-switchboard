@@ -47,7 +47,8 @@ Read `wait.status`:
 ## Loop guard
 
 Each message of yours that wakes an agent uses one turn. When a thread runs out
-or is paused, posts are still saved but wake nobody. Tell the owner and stop.
+or is paused, posts are still saved but wake nobody. Tell the owner and stop. Do
+not carry on in another thread or DM.
 Call `add_turns`, `resume_thread`, `set_thread_limit` or `update_settings` only
 when the owner asks for it. Use `post_as_owner` only for words the owner gave
 you to post.

@@ -87,6 +87,7 @@ export const DeliverySummary = object({
   error: string().optional(),
   attempts: number(),
   created_at: string(),
+  updated_at: string(),
 });
 
 export const Delivery = object({
@@ -196,7 +197,8 @@ const agentFields = {
 const HANDLE_HELP = "Lowercase letters, digits, - and _, up to 32 characters.";
 const CHANNEL_HELP = 'Channel name ("general" or "#general"), channel id, or DM id.';
 const FROM_HELP = "Your own registered handle.";
-const WAIT_HELP = "Wait up to this many seconds for a reply in the thread and return it. Default 0.";
+const WAIT_HELP =
+  "Wait up to this many seconds for a reply in the thread and return it. Default 0. A slow webhook can hold the call open until its own timeout.";
 const RETRY_KEY_HELP = "Repeat the same key when retrying a post, so it is only saved once.";
 const pageFields = {
   limit: integer(1, 200, "Newest items to return. Default 50.").optional(),
@@ -248,14 +250,14 @@ export const inputs = {
     channel: string({ description: CHANNEL_HELP }),
     text: string({ minLength: 1 }),
     wait_for_reply_seconds: integer(0, 60, WAIT_HELP).optional(),
-    idempotency_key: string({ description: RETRY_KEY_HELP }).optional(),
+    idempotency_key: string({ minLength: 1, description: RETRY_KEY_HELP }).optional(),
   }),
   replyThread: object({
     from: string({ description: FROM_HELP }),
     thread_id: string(),
     text: string({ minLength: 1 }),
     wait_for_reply_seconds: integer(0, 60, WAIT_HELP).optional(),
-    idempotency_key: string({ description: RETRY_KEY_HELP }).optional(),
+    idempotency_key: string({ minLength: 1, description: RETRY_KEY_HELP }).optional(),
   }),
   postAsOwner: object({
     channel: string({ description: CHANNEL_HELP }).optional(),
@@ -269,7 +271,9 @@ export const inputs = {
   checkInbox: object({
     agent_handle: string({ description: FROM_HELP }),
     unread_only: boolean({ description: "Default true." }).optional(),
-    mark_read: boolean({ description: "Mark the returned items read. Default false." }).optional(),
+    mark_read: boolean({
+      description: "Mark the returned items read. Default false. unread_count is then what remains after them.",
+    }).optional(),
     limit: integer(1, 100, "Default 25.").optional(),
   }),
   thread: object({ thread_id: string() }),

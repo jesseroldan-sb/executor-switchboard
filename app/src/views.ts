@@ -1,7 +1,10 @@
-import type { SqlReader } from "apps";
+import type { Infer, SqlReader } from "apps";
+import { requireAgent } from "./agents.js";
 import { conversationName, requireConversation } from "./conversations.js";
 import { loadThreads, requireThread, showThread } from "./guard.js";
-import type { Delivery, DeliveryStatus, DeliverySummary, Inbox, Message, ThreadState } from "./schema.js";
+import { normalizeHandle } from "./mentions.js";
+import type { Env } from "./requirements.js";
+import type { Delivery, DeliveryStatus, DeliverySummary, Inbox, inputs, Message, ThreadState } from "./schema.js";
 import { readSettings } from "./settings.js";
 
 export type MessageRow = {
@@ -30,6 +33,7 @@ type DeliveryRow = {
   error: string | null;
   attempts: number;
   created_at: number;
+  updated_at: number;
 };
 interface PageInput {
   readonly limit?: number;
@@ -51,6 +55,7 @@ const showDelivery = (row: DeliveryRow): DeliverySummary => ({
   ...(row.error !== null && { error: row.error }),
   attempts: row.attempts,
   created_at: iso(row.created_at),
+  updated_at: iso(row.updated_at),
 });
 
 export const showMessages = (sql: SqlReader, rows: readonly MessageRow[]): Message[] => {
@@ -163,6 +168,19 @@ export const readInbox = (
   };
 };
 
+export const checkInbox = (env: Env, input: Infer<typeof inputs.checkInbox>): Inbox => {
+  const { handle } = requireAgent(env.sql, input.agent_handle);
+  const inbox = readInbox(env.sql, handle, { unreadOnly: input.unread_only ?? true, limit: input.limit ?? 25 });
+  if (!input.mark_read) return inbox;
+  env.sql.exec(
+    "UPDATE inbox SET read_at = ? WHERE agent = ? AND read_at IS NULL AND message_seq IN (SELECT value FROM json_each(?))",
+    env.now(),
+    handle,
+    JSON.stringify(inbox.items.map((item) => item.message.seq)),
+  );
+  return { ...inbox, unread_count: inbox.unread_count - inbox.items.filter((item) => !item.read).length };
+};
+
 export const listDeliveries = (
   sql: SqlReader,
   {
@@ -173,6 +191,7 @@ export const listDeliveries = (
     before,
   }: PageInput & { readonly id?: string; readonly agent?: string; readonly status?: DeliveryStatus },
 ): { deliveries: Delivery[]; next_before?: number } => {
+  const handle = agent === undefined ? null : normalizeHandle(agent);
   const rows = sql
     .exec<DeliveryRow & { text: string; author: string }>(
       `SELECT d.*, m.text, m.author FROM deliveries d JOIN messages m ON m.id = d.message_id
@@ -180,8 +199,8 @@ export const listDeliveries = (
       before ?? Number.MAX_SAFE_INTEGER,
       id ?? null,
       id ?? null,
-      agent ?? null,
-      agent ?? null,
+      handle,
+      handle,
       status ?? null,
       status ?? null,
       limit + 1,

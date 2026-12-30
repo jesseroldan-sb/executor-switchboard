@@ -1,5 +1,5 @@
 import { object, type Webhook } from "apps";
-import { findAgent } from "./agents.js";
+import { credentialFor, findAgent } from "./agents.js";
 import { SwitchboardError, type ErrorCode } from "./errors.js";
 import { normalizeHandle } from "./mentions.js";
 import { post } from "./messaging.js";
@@ -51,9 +51,11 @@ export const receiveReply = async (env: Env, credential: Credential, request: Re
   if (!expected || given === undefined || !(await sameSecret(given, expected)))
     return refuse(401, "Send this agent's inbound token as Authorization: Bearer <token>.");
   const handle = normalizeHandle(credential.fields.handle);
+  if (credentialFor(env.credentials, handle)?.id !== credential.id)
+    return refuse(401, `A newer credential is linked for @${handle}. Use its reply URL and token.`);
   if (findAgent(env.sql, handle) === undefined) return refuse(403, `@${handle} is not registered in Switchboard.`);
   try {
-    const { text, target, key = request.headers.get("idempotency-key") ?? undefined } = parseBody(await request.text());
+    const { text, target, key = request.headers.get("idempotency-key") || undefined } = parseBody(await request.text());
     const saved = await post(env, {
       author: { kind: "agent", handle },
       target,

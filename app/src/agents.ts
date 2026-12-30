@@ -182,13 +182,15 @@ export const updateAgent = (env: Env, input: AgentInput): Agent => {
   return getAgent(env, current.handle);
 };
 
-/** Messages stay. Anything still waiting for this agent goes, so a later agent cannot inherit it. */
+/** Messages stay. What would pass to a later agent with the same handle goes: its inbox, held wakes, DMs and idempotency keys. */
 export const removeAgent = (env: Env, input: string): { removed: string } => {
   const { handle } = requireAgent(env.sql, input);
   env.sql.transaction((tx) => {
     tx.exec("DELETE FROM agents WHERE handle = ?", handle);
     tx.exec("DELETE FROM inbox WHERE agent = ?", handle);
+    tx.exec("UPDATE conversations SET members_key = NULL WHERE id IN (SELECT conversation_id FROM members WHERE handle = ?)", handle);
     tx.exec("DELETE FROM members WHERE handle = ?", handle);
+    tx.exec("UPDATE messages SET idempotency_key = NULL WHERE author_kind = 'agent' AND author = ?", handle);
     tx.exec("UPDATE deliveries SET status = 'superseded', held_reason = NULL WHERE agent = ? AND status = 'held'", handle);
   });
   return { removed: handle };

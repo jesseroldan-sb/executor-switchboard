@@ -3,7 +3,7 @@ import { conversationName } from "./conversations.js";
 import { SwitchboardError } from "./errors.js";
 import type { ThreadState } from "./schema.js";
 import { showLimit } from "./settings.js";
-import { remainingTurns, resolveLimit, type GuardState } from "./turns.js";
+import { remainingTurns, resolveLimit, stricter, type GuardState } from "./turns.js";
 
 type Row = {
   id: string;
@@ -17,6 +17,7 @@ type Row = {
   paused_at: number | null;
   thread_max: number | null;
   channel_max: number | null;
+  home_max: number | null;
   global_max: number;
   held: number;
 };
@@ -30,6 +31,10 @@ export interface GuardedThread {
   readonly held: number;
 }
 
+/** A thread that shares another channel's guard obeys both channels' limits, or a looser channel would be a way out. */
+const limitOf = ({ thread_max: thread, channel_max, home_max, global_max: global }: Row) =>
+  stricter(resolveLimit({ thread, channel: channel_max, global }), resolveLimit({ thread, channel: home_max, global }));
+
 const toThread = (row: Row): GuardedThread => ({
   id: row.id,
   conversation: { id: row.conversation_id, kind: row.kind, name: row.name },
@@ -40,7 +45,7 @@ const toThread = (row: Row): GuardedThread => ({
     paused: row.paused_at !== null,
     turnsUsed: row.turns_used,
     bonusTurns: row.bonus_turns,
-    ...resolveLimit({ thread: row.thread_max, channel: row.channel_max, global: row.global_max }),
+    ...limitOf(row),
   },
 });
 
@@ -49,11 +54,13 @@ export const loadThreads = (sql: SqlReader, ids: readonly string[]): GuardedThre
     .exec<Row>(
       `SELECT t.id, t.conversation_id, t.guard_id, c.kind, c.name, c.archived_at,
          g.turns_used, g.bonus_turns, g.paused_at, g.max_turns AS thread_max,
-         c.max_turns AS channel_max, s.default_max_turns AS global_max,
-         (SELECT COUNT(*) FROM deliveries d WHERE d.thread_id = t.id AND d.status = 'held') AS held
+         c.max_turns AS channel_max, home.max_turns AS home_max, s.default_max_turns AS global_max,
+         (SELECT COUNT(*) FROM deliveries d WHERE d.held_by = t.guard_id AND d.status = 'held') AS held
        FROM threads t
        JOIN conversations c ON c.id = t.conversation_id
        JOIN guards g ON g.id = t.guard_id
+       JOIN threads first ON first.id = g.id
+       JOIN conversations home ON home.id = first.conversation_id
        JOIN settings s ON s.id = 1
        WHERE t.id IN (SELECT value FROM json_each(?))`,
       JSON.stringify(ids),
@@ -68,6 +75,12 @@ export const requireThread = (sql: SqlReader, id: string): GuardedThread => {
       "not_found",
       `No thread has the id "${id}". A channel thread's id is its first message's id; a DM's thread id is the DM id.`,
     );
+  return thread;
+};
+
+export const requireOpenThread = (sql: SqlReader, id: string): GuardedThread => {
+  const thread = requireThread(sql, id);
+  if (thread.archived) throw new SwitchboardError("forbidden", "This channel is archived. Restore it first.");
   return thread;
 };
 

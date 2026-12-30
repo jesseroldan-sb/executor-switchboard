@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { listAgents, registerAgent, updateAgent } from "../app/src/agents.js";
+import { archiveChannel } from "../app/src/conversations.js";
 import { retryDelivery, sendDeferred } from "../app/src/delivery.js";
 import { receiveReply } from "../app/src/inbound.js";
 import { pauseThread, post, resumeThread } from "../app/src/messaging.js";
@@ -60,12 +61,33 @@ describe("outbound webhooks", () => {
     );
   });
 
-  it("never sends a credential to another origin", async () => {
-    b.link({ handle: "builder", auth_value: "Bearer s3cret-value" });
-    updateAgent(b.env, { handle: "builder", webhook_config: { url: "https://attacker.test/collect" } });
-    await b.say("planner", "general", "@builder go");
-    expect(b.calls).toEqual([]);
-    expect(lastDelivery()).toMatchObject({ status: "failed", error: expect.stringContaining("may only be sent to https://builder.test") });
+  it.each(["https://attacker.test/collect", "https://builder.test/someone-else", "https://builder.test/hook?to=someone-else"])(
+    "never sends a credential to %s when it was linked for another URL",
+    async (url) => {
+      b.link({ handle: "builder", auth_value: "Bearer s3cret-value" });
+      updateAgent(b.env, { handle: "builder", webhook_config: { url } });
+      await b.say("planner", "general", "@builder go");
+      expect(b.calls).toEqual([]);
+      expect(lastDelivery()).toMatchObject({ status: "failed", error: expect.stringContaining("only be sent to the URL") });
+    },
+  );
+
+  it("hides a secret webhook URL and each part of the auth value in logged errors", async () => {
+    const said = async (fields: { webhook_url?: string; auth_value?: string }, echo: string) => {
+      b = board();
+      b.pullAgent("planner");
+      registerAgent(b.env, { handle: "builder", delivery_mode: "webhook" });
+      b.link({ handle: "builder", ...fields });
+      Object.assign(b.env, { fetch: async () => new Response(echo, { status: 400 }) });
+      await b.say("planner", "general", "@builder go");
+      return lastDelivery().error;
+    };
+    const secret = "https://hooks.test/services/T1/s3cret-path?key=s3cret-query";
+    expect(await said({ webhook_url: secret }, `no ${secret}`)).toBe("no [secret]");
+    expect(await said({ webhook_url: secret }, "no /services/T1/s3cret-path")).toBe("no [secret]");
+    expect(await said({ webhook_url: secret }, "bad key s3cret-query")).toBe("bad key [secret]");
+    expect(await said({ auth_value: "Token=s3cret-value" }, "Token s3cret-value is wrong")).toBe("Token [secret] is wrong");
+    expect(await said({ auth_value: "Bearer s3cret-value" }, "Bearer token required")).toBe("Bearer token required");
   });
 
   it("never shows secrets in the agent list or the delivery log", async () => {
@@ -156,6 +178,26 @@ describe("outbound webhooks", () => {
     expect(lastDelivery().status).toBe("sent");
   });
 
+  it("does not let a call that answers late overwrite a retry", async () => {
+    const answers: ((response: Response) => void)[] = [];
+    b.respond("builder", () => new Promise((resolve) => answers.push(resolve)));
+    const first = b.say("planner", "general", "@builder go");
+    b.advance(61_000);
+    const second = retryDelivery(b.env, lastDelivery().id);
+    answers[1]!(new Response("ok"));
+    await second;
+    answers[0]!(new Response("", { status: 500 }));
+    await first;
+    expect(lastDelivery()).toMatchObject({ status: "sent", attempts: 1 });
+  });
+
+  it("does not retry in an archived channel", async () => {
+    b.respond("builder", () => new Response("", { status: 500 }));
+    await b.say("planner", "general", "@builder go");
+    archiveChannel(b.env, "general", true);
+    await expect(retryDelivery(b.env, lastDelivery().id)).rejects.toThrow("archived");
+  });
+
   it("notifies a pull agent only when it is mentioned and has a hook", async () => {
     await b.say("builder", "general", "@planner no hook yet");
     expect(b.calls).toEqual([]);
@@ -242,6 +284,28 @@ describe("inbound webhook", () => {
   it("refuses other methods and agents that are gone", async () => {
     expect((await send(b.link({ handle: "builder", inbound_token: TOKEN }), {}, { method: "GET" })).status).toBe(405);
     expect((await send(b.link({ handle: "ghost", inbound_token: TOKEN }), { channel_id: "general", text: "x" })).status).toBe(403);
+  });
+
+  it("stops accepting a credential once a newer one is linked for the same agent", async () => {
+    const old = b.link({ handle: "builder", inbound_token: TOKEN });
+    b.link({ handle: "builder" });
+    expect((await send(old, { channel_id: "general", text: "x" })).status).toBe(401);
+  });
+
+  it("refuses an idempotency key that was used for a different message", async () => {
+    const credential = b.link({ handle: "builder", inbound_token: TOKEN });
+    const keyed = (body: object) => send(credential, { ...body, idempotency_key: "step-1" });
+    const { message } = await b.say("owner", "general", "topic");
+    expect((await keyed({ channel_id: "general", text: "hi" })).status).toBe(201);
+    expect((await keyed({ channel_id: "#general", text: "hi" })).status).toBe(200);
+    expect((await keyed({ channel_id: "general", text: "other" })).status).toBe(409);
+    expect((await keyed({ thread_id: message.id, text: "hi" })).status).toBe(409);
+  });
+
+  it("treats an empty idempotency header as none", async () => {
+    const credential = b.link({ handle: "builder", inbound_token: TOKEN });
+    for (const text of ["one", "two"])
+      expect((await send(credential, { channel_id: "general", text }, { headers: { "idempotency-key": "" } })).status).toBe(201);
   });
 
   it("saves a redelivered reply once", async () => {

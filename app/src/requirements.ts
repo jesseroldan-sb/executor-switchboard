@@ -24,7 +24,7 @@ const credential = defineProvider({
         webhook_url: plain(
           string({
             title: "Webhook URL",
-            description: "Where Switchboard calls this agent. The secret below is only ever sent to this URL's origin.",
+            description: "Where Switchboard calls this agent. The secret below is only ever sent to this exact URL.",
           }),
         ),
         auth_header: plain(
@@ -51,6 +51,8 @@ const credential = defineProvider({
     if (!isAgentHandle(handle)) throw new Error("The agent handle may use lowercase letters, digits, - and _.");
     if (!/^https?:$/.test(URL.parse(account.fields.webhook_url)?.protocol ?? ""))
       throw new Error("The webhook URL must start with https:// or http://.");
+    if (URL.parse(account.fields.webhook_url)?.username)
+      throw new Error("Put the password in the auth header value, not in the webhook URL.");
     return { accountInfo: { displayName: `@${handle}` } };
   },
 });

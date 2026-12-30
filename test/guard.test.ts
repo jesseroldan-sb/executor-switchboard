@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { createDm, updateChannel } from "../app/src/conversations.js";
-import { addTurns, pauseThread, resumeThread, setThreadLimit } from "../app/src/messaging.js";
+import { archiveChannel, createChannel, createDm, updateChannel } from "../app/src/conversations.js";
+import { addTurns, pauseThread, post, resumeThread, setThreadLimit } from "../app/src/messaging.js";
 import { updateSettings } from "../app/src/settings.js";
 import { decideWake, resolveLimit, type GuardState } from "../app/src/turns.js";
 import { getThread } from "../app/src/views.js";
@@ -55,10 +55,10 @@ describe("limits", () => {
     ],
   ])("%j resolves to %j", (stored, expected) => expect(resolveLimit(stored)).toEqual(expected));
 
-  it("pauses even the owner, and otherwise never charges the owner", () => {
+  it("pauses even the owner, and otherwise never stops the owner", () => {
     const guard: GuardState = { paused: false, turnsUsed: 5, bonusTurns: 0, limit: { kind: "limited", max: 5 }, source: "global" };
     expect(decideWake(guard, "agent")).toEqual({ allow: false, reason: "turn_limit" });
-    expect(decideWake(guard, "owner")).toEqual({ allow: true, usesTurn: false });
+    expect(decideWake(guard, "owner")).toEqual({ allow: true });
     expect(decideWake({ ...guard, paused: true }, "owner")).toEqual({ allow: false, reason: "paused" });
   });
 
@@ -118,6 +118,60 @@ describe("limits", () => {
     await kickOff();
     for (let turn = 0; turn < 10; turn++) await b.say(turn % 2 ? "pong" : "ping", "general", `@${turn % 2 ? "ping" : "pong"} new thread`);
     expect(b.calls).toHaveLength(1 + 3);
+  });
+
+  it("cannot be dodged by carrying on in a channel with a looser limit", async () => {
+    updateChannel(b.env, { channel: "general", max_autonomous_turns: 2 });
+    createChannel(b.env, { name: "open", max_autonomous_turns: 0 });
+    const thread = await kickOff();
+    await rally(thread, 50);
+    const before = b.calls.length;
+    const { message } = await b.say("ping", "open", "@pong over here");
+    expect(b.calls).toHaveLength(before);
+    expect(state(message.id)).toMatchObject({ limit: { max: 2 }, remaining_turns: 0 });
+  });
+
+  it("applies a channel's own limit to an exchange that arrives from a looser one", async () => {
+    globalLimit(0);
+    createChannel(b.env, { name: "tight", max_autonomous_turns: 2 });
+    await kickOff();
+    const { message } = await b.say("ping", "tight", "@pong over here");
+    expect(state(message.id)).toMatchObject({ limit: { max: 2 }, limit_source: "channel" });
+  });
+
+  it("cannot be dodged by moving to a DM or an older thread", async () => {
+    const old = await kickOff();
+    const dm = createDm(b.env, ["ping", "pong"]).id;
+    b.advance(16 * 60_000);
+    const thread = await kickOff();
+    pauseThread(b.env, thread);
+    const before = b.calls.length;
+    await b.say("ping", dm, "carry on here");
+    await b.say("ping", { threadId: old }, "@pong or here");
+    expect(b.calls).toHaveLength(before);
+    expect(state(thread)).toMatchObject({ held_wakes: 2 });
+    expect(await resumeThread(b.env, thread)).toMatchObject({ released_wakes: 2, thread: { held_wakes: 0 } });
+    expect(b.calls.slice(before).map((call) => call.body.message.text)).toEqual(["carry on here", "@pong or here"]);
+  });
+
+  it("lets an agent woken in two threads answer in one while the other is paused", async () => {
+    const first = await kickOff();
+    const second = await kickOff();
+    pauseThread(b.env, second);
+    const before = b.calls.length;
+    await b.say("ping", { threadId: first }, "@pong go");
+    expect(b.calls).toHaveLength(before + 1);
+  });
+
+  it("drops wakes held for lack of turns once the owner steps in", async () => {
+    globalLimit(1);
+    const thread = await kickOff();
+    await rally(thread, 50);
+    await b.say("owner", { threadId: thread }, "new direction, @ping");
+    expect(state(thread)).toMatchObject({ held_wakes: 0, remaining_turns: 1 });
+    const before = b.calls.length;
+    await addTurns(b.env, thread, 1);
+    expect(b.calls).toHaveLength(before);
   });
 
   it("gives a thread its own count when its author was not just woken", async () => {
@@ -185,5 +239,36 @@ describe("live controls", () => {
     const before = b.calls.length;
     await b.say("ping", "general", "@pong over here instead");
     expect(b.calls).toHaveLength(before);
+    expect(state(thread).held_wakes).toBe(1);
+  });
+
+  it("a pause holds a deferred post whose sender went away, and resuming sends it", async () => {
+    const { message } = await post(b.env, {
+      author: { kind: "owner" },
+      target: { channel: "general" },
+      text: "@ping go",
+      deferDelivery: true,
+    });
+    pauseThread(b.env, message.id);
+    expect(state(message.id).held_wakes).toBe(1);
+    await resumeThread(b.env, message.id);
+    expect(b.woken()).toEqual(["ping"]);
+  });
+
+  it("wakes nobody from an archived channel until it is restored", async () => {
+    createChannel(b.env, { name: "ops" });
+    const { message } = await b.say("owner", "ops", "@ping start");
+    pauseThread(b.env, message.id);
+    await b.say("ping", { threadId: message.id }, "@pong next");
+    const elsewhere = (await b.say("ping", "general", "@pong also here")).message.id;
+    archiveChannel(b.env, "ops", true);
+    await expect(resumeThread(b.env, message.id)).rejects.toThrow("archived");
+    await expect(addTurns(b.env, message.id, 1)).rejects.toThrow("archived");
+    const before = b.calls.length;
+    await resumeThread(b.env, elsewhere);
+    expect(b.calls.slice(before).map((call) => call.body.message.text)).toEqual(["@pong also here"]);
+    archiveChannel(b.env, "ops", false);
+    await resumeThread(b.env, message.id);
+    expect(b.calls.at(-1)!.body.message.text).toBe("@pong next");
   });
 });

@@ -3,12 +3,12 @@ import { findAgent, requireAgent, type AgentRow } from "./agents.js";
 import { membersOf, requireConversation, type ConversationRow } from "./conversations.js";
 import { dispatch } from "./delivery.js";
 import { SwitchboardError } from "./errors.js";
-import { requireThread, showThread, type GuardedThread } from "./guard.js";
+import { requireOpenThread, requireThread, showThread, type GuardedThread } from "./guard.js";
 import { OWNER, parseMentions } from "./mentions.js";
 import type { Env } from "./requirements.js";
 import type { Message, PostResult, ThreadState } from "./schema.js";
 import { storeOverride } from "./settings.js";
-import { decideWake } from "./turns.js";
+import { decideWake, type HeldReason } from "./turns.js";
 import { showMessages, type MessageRow } from "./views.js";
 
 export type Author = { readonly kind: "owner" } | { readonly kind: "agent"; readonly handle: string };
@@ -33,29 +33,52 @@ const MAX_TEXT = 40_000;
 const LINEAGE_MS = 15 * 60_000;
 const POLL_MS = 500;
 
+type Woken = { thread_id: string; guard_id: string };
+
 /**
- * An agent woken moments ago that opens a new thread is still in the same exchange, so the new
- * thread shares the waking thread's guard. Otherwise bots could dodge the turn limit, and a pause,
- * by starting threads instead of replying.
+ * Where the author was woken moments ago, newest first. Whatever it posts next is part of the same
+ * exchange. Otherwise bots could dodge the turn limit, and a pause, by moving instead of replying.
  */
-const guardForNewThread = (tx: SqlTransaction, author: Author, id: string, now: number): string => {
-  const inherited =
-    author.kind === "agent"
-      ? tx
-          .exec<{ guard_id: string }>(
-            `SELECT t.guard_id FROM deliveries d JOIN threads t ON t.id = d.thread_id
-             WHERE d.agent = ? AND d.attempts + (d.status = 'pending') > 0 AND d.updated_at >= ? ORDER BY d.updated_at DESC, d.seq DESC LIMIT 1`,
-            author.handle,
-            now - LINEAGE_MS,
-          )
-          .toArray()[0]?.guard_id
-      : undefined;
-  if (inherited !== undefined) return inherited;
+const recentWakes = (tx: SqlTransaction, author: Author, now: number): Woken[] =>
+  author.kind === "owner"
+    ? []
+    : tx
+        .exec<Woken>(
+          `SELECT d.thread_id, t.guard_id FROM deliveries d JOIN threads t ON t.id = d.thread_id
+           WHERE d.agent = ? AND d.attempts + (d.status = 'pending') > 0 AND d.updated_at >= ? ORDER BY d.updated_at DESC, d.seq DESC`,
+          author.handle,
+          now - LINEAGE_MS,
+        )
+        .toArray();
+
+const guardForNewThread = (tx: SqlTransaction, id: string, [latest]: readonly Woken[]): string => {
+  if (latest !== undefined) return latest.guard_id;
   tx.exec("INSERT INTO guards (id) VALUES (?)", id);
   return id;
 };
 
-const locateThread = (tx: SqlTransaction, post: Post, messageId: string, now: number): GuardedThread => {
+/** An agent that moves to a thread it was not woken in must also be allowed to go on by the one that woke it. */
+const guardsToPass = (tx: SqlTransaction, thread: GuardedThread, [latest, ...older]: readonly Woken[]): GuardedThread[] =>
+  latest === undefined || [latest, ...older].some((woken) => woken.guard_id === thread.guardId)
+    ? [thread]
+    : [requireThread(tx, latest.thread_id), thread];
+
+interface Hold {
+  readonly by: string;
+  readonly reason: HeldReason;
+}
+
+/** Spends a turn on the last guard when all of them let the message wake someone. */
+const passGuards = (tx: SqlTransaction, guards: readonly GuardedThread[], author: Author["kind"]): Hold | undefined => {
+  for (const { guardId, guard } of guards) {
+    const decision = decideWake(guard, author);
+    if (!decision.allow) return { by: guardId, reason: decision.reason };
+  }
+  if (author === "agent") tx.exec("UPDATE guards SET turns_used = turns_used + 1 WHERE id = ?", guards.at(-1)!.guardId);
+  return undefined;
+};
+
+const locateThread = (tx: SqlTransaction, post: Post, messageId: string, woken: readonly Woken[], now: number): GuardedThread => {
   if ("threadId" in post.target) return requireThread(tx, post.target.threadId);
   const conversation = requireConversation(tx, post.target.channel);
   if (conversation.kind === "dm") return requireThread(tx, conversation.id);
@@ -63,7 +86,7 @@ const locateThread = (tx: SqlTransaction, post: Post, messageId: string, now: nu
     "INSERT INTO threads (id, conversation_id, guard_id, created_at) VALUES (?, ?, ?, ?)",
     messageId,
     conversation.id,
-    guardForNewThread(tx, post.author, messageId, now),
+    guardForNewThread(tx, messageId, woken),
     now,
   );
   return requireThread(tx, messageId);
@@ -80,6 +103,13 @@ const wakes = (agent: AgentRow, kind: ConversationRow["kind"], mentioned: boolea
   return mentioned && agent.has_hook !== 0 ? "notify" : undefined;
 };
 
+const isSamePost = (tx: SqlTransaction, { target, text }: Post, earlier: MessageRow): boolean => {
+  if (earlier.text !== text) return false;
+  if ("threadId" in target) return earlier.thread_id === target.threadId;
+  const { id, kind } = requireConversation(tx, target.channel);
+  return earlier.conversation_id === id && (kind === "dm" || earlier.thread_id === earlier.id);
+};
+
 const save = (env: Env, post: Post): Saved =>
   env.sql.transaction((tx) => {
     const now = env.now();
@@ -88,10 +118,18 @@ const save = (env: Env, post: Post): Saved =>
       post.idempotencyKey === undefined
         ? []
         : tx.exec<MessageRow>("SELECT * FROM messages WHERE author = ? AND idempotency_key = ?", author, post.idempotencyKey).toArray();
-    if (repeat !== undefined) return { message: repeat, pending: [], answerable: true, unknownMentions: [], duplicate: true };
+    if (repeat !== undefined) {
+      if (!isSamePost(tx, post, repeat))
+        throw new SwitchboardError(
+          "conflict",
+          "This idempotency key was already used for a different message. Use a new key for each message.",
+        );
+      return { message: repeat, pending: [], answerable: true, unknownMentions: [], duplicate: true };
+    }
 
     const id = `msg_${crypto.randomUUID()}`;
-    const thread = locateThread(tx, post, id, now);
+    const woken = recentWakes(tx, post.author, now);
+    const thread = locateThread(tx, post, id, woken, now);
     const { conversation } = thread;
     if (thread.archived) throw new SwitchboardError("forbidden", "This channel is archived. Restore it before posting.");
     const members = conversation.kind === "dm" ? membersOf(tx, conversation.id) : undefined;
@@ -118,7 +156,14 @@ const save = (env: Env, post: Post): Saved =>
         now,
       )
       .one();
-    if (post.author.kind === "owner") tx.exec("UPDATE guards SET turns_used = 0, bonus_turns = 0 WHERE id = ?", thread.guardId);
+    if (post.author.kind === "owner") {
+      tx.exec("UPDATE guards SET turns_used = 0, bonus_turns = 0 WHERE id = ?", thread.guardId);
+      tx.exec(
+        "UPDATE deliveries SET status = 'superseded', held_reason = NULL, updated_at = ? WHERE held_by = ? AND status = 'held' AND held_reason = 'turn_limit'",
+        now,
+        thread.guardId,
+      );
+    }
 
     const audience = new Set([...mentions, ...(members ?? threadAuthors(tx, thread.id))]);
     audience.delete(author);
@@ -135,26 +180,25 @@ const save = (env: Env, post: Post): Saved =>
       const kind = wakes(agent, conversation.kind, mentioned.has(agent.handle));
       return kind === undefined ? [] : [{ id: `dlv_${crypto.randomUUID()}`, agent: agent.handle, kind }];
     });
-    const decision = decideWake(requireThread(tx, thread.id).guard, post.author.kind);
-    if (queued.length > 0 && decision.allow && decision.usesTurn)
-      tx.exec("UPDATE guards SET turns_used = turns_used + 1 WHERE id = ?", thread.guardId);
+    const hold = queued.length === 0 ? undefined : passGuards(tx, guardsToPass(tx, requireThread(tx, thread.id), woken), post.author.kind);
     for (const delivery of queued)
       tx.exec(
-        `INSERT INTO deliveries (id, message_id, thread_id, agent, kind, status, held_reason, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO deliveries (id, message_id, thread_id, agent, kind, status, held_reason, held_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         delivery.id,
         id,
         thread.id,
         delivery.agent,
         delivery.kind,
-        decision.allow ? "pending" : "held",
-        decision.allow ? null : decision.reason,
+        hold === undefined ? "pending" : "held",
+        hold?.reason ?? null,
+        hold?.by ?? null,
         now,
         now,
       );
     return {
       message: tx.exec<MessageRow>("SELECT * FROM messages WHERE id = ?", id).one(),
-      pending: decision.allow ? queued.map((delivery) => delivery.id) : [],
+      pending: hold === undefined ? queued.map((delivery) => delivery.id) : [],
       answerable: queued.length === 0 || recipients.some((agent) => agent.delivery_mode === "pull"),
       unknownMentions: names.filter((name) => !mentioned.has(name)),
       duplicate: false,
@@ -226,29 +270,37 @@ export const post = async (
 
 type Held = { id: string; message_id: string; thread_id: string; agent: string; author_kind: "owner" | "agent" };
 
-/** Each agent gets only its newest held message, because every wake already carries the thread's history. */
+/** An agent gets only its newest held message from each thread, because every wake already carries the thread's history. */
 const releaseHeld = (tx: SqlTransaction, guardId: string, now: number): string[] => {
   const held = tx
     .exec<Held>(
       `SELECT d.id, d.message_id, d.thread_id, d.agent, m.author_kind FROM deliveries d
-       JOIN messages m ON m.id = d.message_id JOIN threads t ON t.id = d.thread_id
-       WHERE t.guard_id = ? AND d.status = 'held' ORDER BY d.seq`,
+       JOIN messages m ON m.id = d.message_id JOIN conversations c ON c.id = m.conversation_id
+       WHERE d.held_by = ? AND d.status = 'held' AND c.archived_at IS NULL ORDER BY d.seq`,
       guardId,
     )
     .toArray();
   const newest = new Map(held.map((delivery) => [`${delivery.thread_id} ${delivery.agent}`, delivery]));
   const released: string[] = [];
-  const mark = (id: string, status: string, reason: string | null) =>
-    tx.exec("UPDATE deliveries SET status = ?, held_reason = ?, updated_at = ? WHERE id = ?", status, reason, now, id);
+  const mark = (id: string, status: string, hold?: Hold) =>
+    tx.exec(
+      "UPDATE deliveries SET status = ?, held_reason = ?, held_by = ?, updated_at = ? WHERE id = ?",
+      status,
+      hold?.reason ?? null,
+      hold?.by ?? null,
+      now,
+      id,
+    );
   const kept = new Set([...newest.values()].map((delivery) => delivery.id));
-  for (const delivery of held) if (!kept.has(delivery.id)) mark(delivery.id, "superseded", null);
+  for (const delivery of held) if (!kept.has(delivery.id)) mark(delivery.id, "superseded");
   const latest = held.filter((delivery) => kept.has(delivery.id));
   for (const group of Map.groupBy(latest, (delivery) => delivery.message_id).values()) {
-    const decision = decideWake(requireThread(tx, group[0]!.thread_id).guard, group[0]!.author_kind);
-    if (decision.allow && decision.usesTurn) tx.exec("UPDATE guards SET turns_used = turns_used + 1 WHERE id = ?", guardId);
+    const thread = requireThread(tx, group[0]!.thread_id);
+    const guards = thread.guardId === guardId ? [thread] : [requireThread(tx, guardId), thread];
+    const hold = passGuards(tx, guards, group[0]!.author_kind);
     for (const delivery of group) {
-      mark(delivery.id, decision.allow ? "pending" : "held", decision.allow ? null : decision.reason);
-      if (decision.allow) released.push(delivery.id);
+      mark(delivery.id, hold === undefined ? "pending" : "held", hold);
+      if (hold === undefined) released.push(delivery.id);
     }
   }
   return released;
@@ -256,7 +308,7 @@ const releaseHeld = (tx: SqlTransaction, guardId: string, now: number): string[]
 
 const changeGuard = async (env: Env, threadId: string, change: (tx: SqlTransaction, guardId: string) => void) => {
   const released = env.sql.transaction((tx) => {
-    const { guardId } = requireThread(tx, threadId);
+    const { guardId } = requireOpenThread(tx, threadId);
     change(tx, guardId);
     return releaseHeld(tx, guardId, env.now());
   });
@@ -265,8 +317,18 @@ const changeGuard = async (env: Env, threadId: string, change: (tx: SqlTransacti
 };
 
 export const pauseThread = (env: Env, threadId: string): ThreadState => {
-  const { guardId } = requireThread(env.sql, threadId);
-  env.sql.exec("UPDATE guards SET paused_at = COALESCE(paused_at, ?) WHERE id = ?", env.now(), guardId);
+  env.sql.transaction((tx) => {
+    const { guardId } = requireThread(tx, threadId);
+    const now = env.now();
+    tx.exec("UPDATE guards SET paused_at = COALESCE(paused_at, ?) WHERE id = ?", now, guardId);
+    tx.exec(
+      `UPDATE deliveries SET status = 'held', held_reason = 'paused', held_by = ?, updated_at = ?
+       WHERE status = 'pending' AND claimed_at IS NULL AND thread_id IN (SELECT id FROM threads WHERE guard_id = ?)`,
+      guardId,
+      now,
+      guardId,
+    );
+  });
   return showThread(env.sql, requireThread(env.sql, threadId));
 };
 

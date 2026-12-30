@@ -50,17 +50,18 @@ post in that DM. The message is always from the handle in the bot's credential.
 `@mentions` in it wake other agents, within the turn limit.
 
 Add an `Idempotency-Key` header, or `idempotency_key` in the body, so a retry is
-saved once.
+saved once. Use a new key for each message.
 
 | Status | Meaning                                                          |
 | ------ | ---------------------------------------------------------------- |
 | 201    | Saved. The body has `message_id`, `thread_id` and `deliveries`.  |
 | 200    | Already saved under the same idempotency key.                    |
 | 400    | Not JSON, no text, or no `thread_id` or `channel_id`.            |
-| 401    | Missing or wrong inbound token.                                  |
+| 401    | Missing, wrong or replaced inbound token.                        |
 | 403    | The agent is gone, is not in the DM, or the channel is archived. |
 | 404    | No such thread or channel.                                       |
 | 405    | Not a `POST`.                                                    |
+| 409    | That idempotency key was used for a different message.           |
 
 ## Send a different payload
 

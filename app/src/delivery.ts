@@ -2,13 +2,13 @@ import type { JsonValue, SqlReader } from "apps";
 import { credentialFor, findAgent, hookUrl, inboundUrl, timeoutMs, type AgentRow } from "./agents.js";
 import { conversationName } from "./conversations.js";
 import { SwitchboardError } from "./errors.js";
-import { requireThread } from "./guard.js";
+import { requireOpenThread, requireThread } from "./guard.js";
 import { renderTemplate, type WakePayload } from "./payload.js";
 import type { Credential, Env } from "./requirements.js";
 import { remainingTurns } from "./turns.js";
 import type { MessageRow } from "./views.js";
 
-type Queued = { id: string; message_id: string; thread_id: string; agent: string };
+type Queued = { id: string; message_id: string; thread_id: string; agent: string; claimed_at: number };
 type Outcome = {
   readonly status: "sent" | "failed";
   readonly destination?: string;
@@ -54,10 +54,27 @@ const buildPayload = (sql: SqlReader, delivery: Queued, agent: AgentRow, credent
   };
 };
 
-const redact = (text: string, credential: Credential | undefined): string =>
-  [credential?.fields.auth_value, ...(credential?.fields.auth_value?.split(/\s+/) ?? []), credential?.fields.inbound_token]
-    .filter((secret): secret is string => secret !== undefined && secret.length >= 6)
+const SCHEME = /^(?:apikey|basic|bearer|digest|token)$/i;
+
+const partsOfUrl = (value: string): string[] => {
+  const url = URL.parse(value);
+  return url === null ? [value] : [value, url.href, url.pathname + url.search, url.pathname, ...url.searchParams.values()];
+};
+
+/** A URL is only secret when it comes from the credential. One saved with the agent is shown to everyone. */
+const redact = (text: string, agent: AgentRow, credential: Credential | undefined): string => {
+  if (credential === undefined) return text;
+  const { auth_value = "", inbound_token = "", webhook_url } = credential.fields;
+  return [
+    auth_value,
+    ...auth_value.split(/[\s=:]+/).filter((part) => !SCHEME.test(part)),
+    inbound_token,
+    ...(agent.hook_url === null ? partsOfUrl(webhook_url) : []),
+  ]
+    .filter((secret) => secret.length >= 6)
+    .sort((a, b) => b.length - a.length)
     .reduce((clean, secret) => clean.replaceAll(secret, "[secret]"), text);
+};
 
 const readStart = async (response: Response): Promise<string> => {
   const reader = response.body?.getReader();
@@ -92,12 +109,12 @@ const attempt = async (env: Env, delivery: Queued): Promise<Outcome> => {
     "x-switchboard-delivery": delivery.id,
   });
   if (credential?.fields.auth_value) {
-    const allowed = URL.parse(credential.fields.webhook_url)?.origin;
-    if (allowed !== origin)
+    if (URL.parse(credential.fields.webhook_url)?.href !== target.href)
       return {
         status: "failed",
         destination: origin,
-        error: `The linked credential may only be sent to ${allowed ?? "a valid URL"}. Link a new one for ${origin}.`,
+        error:
+          "The linked credential may only be sent to the URL it was linked with. Clear this agent's URL to use that one, or link a new credential.",
       };
     try {
       headers.set(credential.fields.auth_header?.trim() || "authorization", credential.fields.auth_value);
@@ -124,7 +141,7 @@ const attempt = async (env: Env, delivery: Queued): Promise<Outcome> => {
     }
     if (response.status >= 300 && response.status < 400)
       return { status: "failed", ...reached, error: "The endpoint redirected. Switchboard does not follow redirects; use the final URL." };
-    const said = redact(await readStart(response).catch(() => ""), credential)
+    const said = redact(await readStart(response).catch(() => ""), agent, credential)
       .trim()
       .slice(0, ERROR_LENGTH);
     return { status: "failed", ...reached, error: said === "" ? `HTTP ${response.status}` : said };
@@ -142,7 +159,7 @@ const send = async (env: Env, delivery: Queued): Promise<boolean> => {
   const outcome = await attempt(env, delivery);
   env.sql.exec(
     `UPDATE deliveries SET status = ?, destination = ?, http_status = ?, latency_ms = ?, error = ?,
-     attempts = attempts + 1, updated_at = ? WHERE id = ?`,
+     attempts = attempts + 1, updated_at = ? WHERE id = ? AND claimed_at = ?`,
     outcome.status,
     outcome.destination ?? null,
     outcome.httpStatus ?? null,
@@ -150,6 +167,7 @@ const send = async (env: Env, delivery: Queued): Promise<boolean> => {
     outcome.error ?? null,
     env.now(),
     delivery.id,
+    delivery.claimed_at,
   );
   return outcome.status === "sent";
 };
@@ -160,7 +178,7 @@ export const dispatch = async (env: Env, ids: readonly string[]): Promise<number
   const queued = env.sql
     .exec<Queued & { seq: number }>(
       `UPDATE deliveries SET claimed_at = ? WHERE status = 'pending' AND claimed_at IS NULL AND id IN (SELECT value FROM json_each(?))
-       RETURNING seq, id, message_id, thread_id, agent`,
+       RETURNING seq, id, message_id, thread_id, agent, claimed_at`,
       env.now(),
       JSON.stringify(ids),
     )
@@ -170,31 +188,21 @@ export const dispatch = async (env: Env, ids: readonly string[]): Promise<number
   return accepted.filter(Boolean).length;
 };
 
-/** Sends what a post with defer_delivery left pending. A pause since then holds it instead. */
+/** Sends what a post with defer_delivery left pending. */
 export const sendDeferred = async (env: Env, messageId: string): Promise<void> => {
-  const ids = env.sql.transaction((tx) => {
-    const [message] = tx.exec<{ thread_id: string }>("SELECT thread_id FROM messages WHERE id = ?", messageId).toArray();
-    if (message === undefined) throw new SwitchboardError("not_found", `No message has the id "${messageId}".`);
-    if (requireThread(tx, message.thread_id).guard.paused) {
-      tx.exec(
-        "UPDATE deliveries SET status = 'held', held_reason = 'paused', updated_at = ? WHERE message_id = ? AND status = 'pending' AND claimed_at IS NULL",
-        env.now(),
-        messageId,
-      );
-      return [];
-    }
-    return tx
-      .exec<{ id: string }>("SELECT id FROM deliveries WHERE message_id = ?", messageId)
-      .toArray()
-      .map((row) => row.id);
-  });
-  await dispatch(env, ids);
+  if (env.sql.exec("SELECT 1 FROM messages WHERE id = ?", messageId).toArray().length === 0)
+    throw new SwitchboardError("not_found", `No message has the id "${messageId}".`);
+  const rows = env.sql.exec<{ id: string }>("SELECT id FROM deliveries WHERE message_id = ?", messageId).toArray();
+  await dispatch(
+    env,
+    rows.map((row) => row.id),
+  );
 };
 
 export const retryDelivery = async (env: Env, id: string): Promise<void> => {
   const [delivery] = env.sql.exec<{ thread_id: string }>("SELECT thread_id FROM deliveries WHERE id = ?", id).toArray();
   if (delivery === undefined) throw new SwitchboardError("not_found", `No delivery has the id "${id}".`);
-  if (requireThread(env.sql, delivery.thread_id).guard.paused)
+  if (requireOpenThread(env.sql, delivery.thread_id).guard.paused)
     throw new SwitchboardError("forbidden", "This thread is paused. Resume it before retrying.");
   const claimed = env.sql.exec(
     "UPDATE deliveries SET status = 'pending', claimed_at = NULL, updated_at = ? WHERE id = ? AND (status = 'failed' OR (status = 'pending' AND updated_at < ?))",

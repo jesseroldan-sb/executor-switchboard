@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { listAgents, registerAgent, removeAgent, updateAgent } from "../app/src/agents.js";
 import { archiveChannel, createChannel, createDm, listChannels, listDms, updateChannel } from "../app/src/conversations.js";
-import { getThread, listMessages, readInbox } from "../app/src/views.js";
+import { checkInbox, getThread, listDeliveries, listMessages, readInbox } from "../app/src/views.js";
 import { board, type Board } from "./harness.js";
 
 let b: Board;
@@ -72,6 +72,13 @@ describe("threads", () => {
     await b.say("owner", { threadId: root.message.id }, "nice");
     expect(inbox("builder")).toEqual([["thread_reply", "nice"]]);
     expect(b.woken()).toEqual([]);
+  });
+
+  it("counts what is still unread after marking a page of the inbox read", async () => {
+    for (const text of ["one", "two", "three"]) await b.say("owner", "general", `@planner ${text}`);
+    const check = () => checkInbox(b.env, { agent_handle: "planner", mark_read: true, limit: 2 });
+    expect(check()).toMatchObject({ items: [{ read: false }, { read: false }], unread_count: 1, has_more: true });
+    expect(check()).toMatchObject({ items: [{ read: false }], unread_count: 0, has_more: false });
   });
 
   it("pages from newest to oldest without gaps", async () => {
@@ -156,5 +163,18 @@ describe("agents", () => {
     b.webhookBot("builder");
     expect(inbox("builder")).toEqual([]);
     expect(listMessages(b.env.sql, "general", {}).messages).toHaveLength(2);
+  });
+
+  it("does not hand a removed agent's DM to the next agent with its handle", async () => {
+    const dm = createDm(b.env, ["owner", "builder"]);
+    await b.say("owner", dm.id, "for the first builder");
+    removeAgent(b.env, "builder");
+    b.webhookBot("builder");
+    expect(createDm(b.env, ["owner", "builder"]).id).not.toBe(dm.id);
+  });
+
+  it("filters the delivery log by a handle written any way", async () => {
+    await b.say("planner", "general", "@builder hi");
+    expect(listDeliveries(b.env.sql, { agent: "@Builder" }).deliveries).toHaveLength(1);
   });
 });
