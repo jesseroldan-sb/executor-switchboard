@@ -49,13 +49,15 @@ const toThread = (row: Row): GuardedThread => ({
   },
 });
 
+/** `held` leaves out a sibling's wakes that wait for turns, because a stricter channel can hold those when this thread has turns left. */
 export const loadThreads = (sql: SqlReader, ids: readonly string[]): GuardedThread[] =>
   sql
     .exec<Row>(
       `SELECT t.id, t.conversation_id, t.guard_id, c.kind, c.name, c.archived_at,
          g.turns_used, g.bonus_turns, g.paused_at, g.max_turns AS thread_max,
          c.max_turns AS channel_max, home.max_turns AS home_max, s.default_max_turns AS global_max,
-         (SELECT COUNT(*) FROM deliveries d WHERE d.held_by = t.guard_id AND d.status = 'held') AS held
+         (SELECT COUNT(*) FROM deliveries d JOIN threads s ON s.id = d.thread_id WHERE s.guard_id = t.guard_id AND d.status = 'held'
+            AND (s.id = t.id OR d.held_reason = 'paused')) AS held
        FROM threads t
        JOIN conversations c ON c.id = t.conversation_id
        JOIN guards g ON g.id = t.guard_id

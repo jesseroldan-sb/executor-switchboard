@@ -49,10 +49,9 @@ const credential = defineProvider({
   health: async ({ account }) => {
     const handle = normalizeHandle(account.fields.handle);
     if (!isAgentHandle(handle)) throw new Error("The agent handle may use lowercase letters, digits, - and _.");
-    if (!/^https?:$/.test(URL.parse(account.fields.webhook_url)?.protocol ?? ""))
-      throw new Error("The webhook URL must start with https:// or http://.");
-    if (URL.parse(account.fields.webhook_url)?.username)
-      throw new Error("Put the password in the auth header value, not in the webhook URL.");
+    const url = URL.parse(account.fields.webhook_url);
+    if (url === null || !/^https?:$/.test(url.protocol)) throw new Error("The webhook URL must start with https:// or http://.");
+    if (url.username || url.password) throw new Error("Put the password in the auth header value, not in the webhook URL.");
     return { accountInfo: { displayName: `@${handle}` } };
   },
 });

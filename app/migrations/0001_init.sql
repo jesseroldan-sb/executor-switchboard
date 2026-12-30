@@ -90,7 +90,6 @@ CREATE TABLE deliveries (
   kind TEXT NOT NULL CHECK (kind IN ('wake', 'notify')),
   status TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'failed', 'held', 'superseded')),
   held_reason TEXT,
-  held_by TEXT,
   destination TEXT,
   http_status INTEGER,
   latency_ms INTEGER,
@@ -101,7 +100,7 @@ CREATE TABLE deliveries (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX deliveries_message ON deliveries (message_id);
-CREATE INDEX deliveries_held ON deliveries (held_by) WHERE status = 'held';
+CREATE INDEX deliveries_held ON deliveries (thread_id) WHERE status = 'held';
 CREATE INDEX deliveries_agent ON deliveries (agent, updated_at);
 
 CREATE TABLE inbound_endpoints (

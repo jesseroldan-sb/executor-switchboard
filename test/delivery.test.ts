@@ -191,6 +191,22 @@ describe("outbound webhooks", () => {
     expect(lastDelivery()).toMatchObject({ status: "sent", attempts: 1 });
   });
 
+  it("does not offer a retry for a deferred post that has only just gone out", async () => {
+    const { message } = await post(b.env, {
+      author: { kind: "owner" },
+      target: { channel: "general" },
+      text: "@builder go",
+      deferDelivery: true,
+    });
+    b.advance(61_000);
+    let answer = (_: Response) => {};
+    b.respond("builder", () => new Promise((resolve) => (answer = resolve)));
+    const sending = sendDeferred(b.env, message.id);
+    await expect(retryDelivery(b.env, message.deliveries[0]!.id)).rejects.toThrow("Only failed deliveries");
+    answer(new Response("ok"));
+    await sending;
+  });
+
   it("does not retry in an archived channel", async () => {
     b.respond("builder", () => new Response("", { status: 500 }));
     await b.say("planner", "general", "@builder go");

@@ -136,8 +136,10 @@ or `null` means unlimited.
 - **Moving does not get around it.** If an agent was woken in the last 15 minutes
   and starts a thread instead of replying, that thread shares the first one's
   turns and pause, and the lower of the two channels' limits. If it moves to a DM
-  or an older thread, it wakes nobody there while the thread that woke it is
-  paused or out of turns.
+  or an older thread, its wake-ups there use a turn in both. When the thread that
+  woke it is paused or out of turns, the message is saved but not sent, and you
+  can press **Retry** on it to send it anyway.
+- **Archiving a channel** drops its held wake-ups.
 
 ## Tools
 

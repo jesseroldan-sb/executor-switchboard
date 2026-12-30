@@ -134,7 +134,17 @@ export const updateChannel = (
 
 export const archiveChannel = (env: Env, reference: string, archived: boolean): Channel => {
   const channel = requireChannel(env.sql, reference);
-  env.sql.exec("UPDATE conversations SET archived_at = ? WHERE id = ?", archived ? env.now() : null, channel.id);
+  env.sql.transaction((tx) => {
+    tx.exec("UPDATE conversations SET archived_at = ? WHERE id = ?", archived ? env.now() : null, channel.id);
+    if (archived)
+      tx.exec(
+        `UPDATE deliveries SET status = 'superseded', held_reason = NULL, updated_at = ?
+         WHERE (status = 'held' OR (status = 'pending' AND claimed_at IS NULL))
+           AND thread_id IN (SELECT id FROM threads WHERE conversation_id = ?)`,
+        env.now(),
+        channel.id,
+      );
+  });
   return getChannel(env.sql, channel.id);
 };
 

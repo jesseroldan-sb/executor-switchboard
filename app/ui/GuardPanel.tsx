@@ -96,6 +96,11 @@ export const GuardPanel = ({ thread, inherited }: { thread: ThreadState; inherit
               Pause
             </button>
           )}
+          {!thread.paused && thread.held_wakes > 0 && thread.remaining_turns !== 0 && (
+            <button type="button" disabled={guard.busy} onClick={() => void guard.run(() => resumeThread({ thread_id: thread.id }))}>
+              Send held
+            </button>
+          )}
           {!thread.limit.unlimited && (
             <form
               className="add-turns"
@@ -124,7 +129,7 @@ export const GuardPanel = ({ thread, inherited }: { thread: ThreadState; inherit
         </div>
       )}
       <Problem>{guard.error}</Problem>
-      {editing && <LimitForm thread={thread} inherited={inherited} onDone={() => setEditing(false)} />}
+      {editing && !thread.archived && <LimitForm thread={thread} inherited={inherited} onDone={() => setEditing(false)} />}
     </section>
   );
 };

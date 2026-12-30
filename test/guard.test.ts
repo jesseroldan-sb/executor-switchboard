@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { archiveChannel, createChannel, createDm, updateChannel } from "../app/src/conversations.js";
 import { addTurns, pauseThread, post, resumeThread, setThreadLimit } from "../app/src/messaging.js";
 import { updateSettings } from "../app/src/settings.js";
+import { retryDelivery } from "../app/src/delivery.js";
 import { decideWake, resolveLimit, type GuardState } from "../app/src/turns.js";
 import { getThread } from "../app/src/views.js";
 import { board, type Board } from "./harness.js";
@@ -139,7 +140,7 @@ describe("limits", () => {
     expect(state(message.id)).toMatchObject({ limit: { max: 2 }, limit_source: "channel" });
   });
 
-  it("cannot be dodged by moving to a DM or an older thread", async () => {
+  it("cannot be dodged by moving to a DM or an older thread, and leaves nothing behind to go off later", async () => {
     const old = await kickOff();
     const dm = createDm(b.env, ["ping", "pong"]).id;
     b.advance(16 * 60_000);
@@ -149,9 +150,39 @@ describe("limits", () => {
     await b.say("ping", dm, "carry on here");
     await b.say("ping", { threadId: old }, "@pong or here");
     expect(b.calls).toHaveLength(before);
-    expect(state(thread)).toMatchObject({ held_wakes: 2 });
-    expect(await resumeThread(b.env, thread)).toMatchObject({ released_wakes: 2, thread: { held_wakes: 0 } });
-    expect(b.calls.slice(before).map((call) => call.body.message.text)).toEqual(["carry on here", "@pong or here"]);
+    expect(state(dm)).toMatchObject({ held_wakes: 0, turns_used: 0 });
+    await resumeThread(b.env, thread);
+    expect(b.calls).toHaveLength(before);
+    const [delivery] = getThread(b.env.sql, dm, {}).messages[0]!.deliveries;
+    expect(delivery).toMatchObject({
+      status: "failed",
+      attempts: 0,
+      error: expect.stringContaining("woken in #general, in a thread that is paused"),
+    });
+    await retryDelivery(b.env, delivery!.id);
+    expect(b.calls.at(-1)!.body.message.text).toBe("carry on here");
+  });
+
+  it("charges a move to the thread that woke the agent as well", async () => {
+    globalLimit(1);
+    const dms = ["pong", "third", "fourth"].map((other) => {
+      if (other !== "pong") b.webhookBot(other);
+      return createDm(b.env, ["ping", other]).id;
+    });
+    const thread = await kickOff();
+    const before = b.calls.length;
+    for (const dm of dms) await b.say("ping", dm, "hello");
+    expect(b.calls).toHaveLength(before + 1);
+    expect(state(thread)).toMatchObject({ turns_used: 1, remaining_turns: 0 });
+  });
+
+  it("keeps a strict channel's limit when the exchange moves back to a looser one", async () => {
+    createChannel(b.env, { name: "tight", max_autonomous_turns: 1 });
+    await kickOff();
+    await b.say("ping", "tight", "@pong one");
+    const before = b.calls.length;
+    await b.say("pong", "general", "@ping two");
+    expect(b.calls).toHaveLength(before);
   });
 
   it("lets an agent woken in two threads answer in one while the other is paused", async () => {
@@ -205,7 +236,7 @@ describe("live controls", () => {
     await b.say("ping", { threadId: thread }, "@pong second");
     await b.say("owner", { threadId: thread }, "@ping hold on");
     expect(b.calls).toHaveLength(before);
-    expect(state(thread)).toMatchObject({ paused: true, held_wakes: 3 });
+    expect(state(thread)).toMatchObject({ paused: true, held_wakes: 2 });
 
     expect(await resumeThread(b.env, thread)).toMatchObject({ released_wakes: 2, thread: { paused: false, held_wakes: 0 } });
     expect(b.calls.slice(before).map((call) => call.body.message.text)).toEqual(["@pong second", "@ping hold on"]);
@@ -255,7 +286,7 @@ describe("live controls", () => {
     expect(b.woken()).toEqual(["ping"]);
   });
 
-  it("wakes nobody from an archived channel until it is restored", async () => {
+  it("drops held wakes when a channel is archived, and keeps its threads quiet", async () => {
     createChannel(b.env, { name: "ops" });
     const { message } = await b.say("owner", "ops", "@ping start");
     pauseThread(b.env, message.id);
@@ -265,10 +296,44 @@ describe("live controls", () => {
     await expect(resumeThread(b.env, message.id)).rejects.toThrow("archived");
     await expect(addTurns(b.env, message.id, 1)).rejects.toThrow("archived");
     const before = b.calls.length;
-    await resumeThread(b.env, elsewhere);
-    expect(b.calls.slice(before).map((call) => call.body.message.text)).toEqual(["@pong also here"]);
+    expect(await resumeThread(b.env, elsewhere)).toMatchObject({ released_wakes: 1, thread: { held_wakes: 0 } });
     archiveChannel(b.env, "ops", false);
-    await resumeThread(b.env, message.id);
-    expect(b.calls.at(-1)!.body.message.text).toBe("@pong next");
+    expect(state(message.id)).toMatchObject({ paused: false, held_wakes: 0 });
+    expect(b.calls.slice(before).map((call) => call.body.message.text)).toEqual(["@pong also here"]);
+  });
+
+  it("forgets a deferred post that a newer message overtook, or whose channel was archived", async () => {
+    const defer = async (channel: string) =>
+      (await post(b.env, { author: { kind: "owner" }, target: { channel }, text: "@ping later", deferDelivery: true })).message.id;
+    const thread = await defer("general");
+    await b.say("owner", { threadId: thread }, "@ping now");
+    pauseThread(b.env, thread);
+    expect(state(thread).held_wakes).toBe(0);
+    createChannel(b.env, { name: "ops" });
+    const archived = await defer("ops");
+    archiveChannel(b.env, "ops", true);
+    pauseThread(b.env, archived);
+    expect(state(archived).held_wakes).toBe(0);
+  });
+
+  it("does not count wakes that a stricter sibling thread is holding", async () => {
+    createChannel(b.env, { name: "tight", max_autonomous_turns: 1 });
+    const thread = await kickOff();
+    const sibling = (await b.say("ping", "tight", "@pong one")).message.id;
+    await b.say("ping", { threadId: sibling }, "@pong two");
+    expect(state(sibling)).toMatchObject({ remaining_turns: 0, held_wakes: 1 });
+    expect(state(thread)).toMatchObject({ remaining_turns: 19, held_wakes: 0 });
+  });
+
+  it("does not send an old held wake after a newer message got through", async () => {
+    globalLimit(1);
+    const thread = await kickOff();
+    await b.say("ping", { threadId: thread }, "@pong one");
+    await b.say("ping", { threadId: thread }, "@pong held");
+    globalLimit(5);
+    await b.say("ping", { threadId: thread }, "@pong through");
+    const before = b.calls.length;
+    await addTurns(b.env, thread, 1);
+    expect(b.calls).toHaveLength(before);
   });
 });

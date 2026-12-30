@@ -67,7 +67,7 @@ const redact = (text: string, agent: AgentRow, credential: Credential | undefine
   const { auth_value = "", inbound_token = "", webhook_url } = credential.fields;
   return [
     auth_value,
-    ...auth_value.split(/[\s=:]+/).filter((part) => !SCHEME.test(part)),
+    ...auth_value.split(/[\s=:,"']+/).filter((part) => !SCHEME.test(part)),
     inbound_token,
     ...(agent.hook_url === null ? partsOfUrl(webhook_url) : []),
   ]
@@ -177,8 +177,9 @@ export const dispatch = async (env: Env, ids: readonly string[]): Promise<number
   if (ids.length === 0) return 0;
   const queued = env.sql
     .exec<Queued & { seq: number }>(
-      `UPDATE deliveries SET claimed_at = ? WHERE status = 'pending' AND claimed_at IS NULL AND id IN (SELECT value FROM json_each(?))
+      `UPDATE deliveries SET claimed_at = ?, updated_at = ? WHERE status = 'pending' AND claimed_at IS NULL AND id IN (SELECT value FROM json_each(?))
        RETURNING seq, id, message_id, thread_id, agent, claimed_at`,
+      env.now(),
       env.now(),
       JSON.stringify(ids),
     )
@@ -205,7 +206,7 @@ export const retryDelivery = async (env: Env, id: string): Promise<void> => {
   if (requireOpenThread(env.sql, delivery.thread_id).guard.paused)
     throw new SwitchboardError("forbidden", "This thread is paused. Resume it before retrying.");
   const claimed = env.sql.exec(
-    "UPDATE deliveries SET status = 'pending', claimed_at = NULL, updated_at = ? WHERE id = ? AND (status = 'failed' OR (status = 'pending' AND updated_at < ?))",
+    "UPDATE deliveries SET status = 'pending', error = NULL, claimed_at = NULL, updated_at = ? WHERE id = ? AND (status = 'failed' OR (status = 'pending' AND updated_at < ?))",
     env.now(),
     id,
     env.now() - STALE_PENDING_MS,

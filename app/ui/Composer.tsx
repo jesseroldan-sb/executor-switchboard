@@ -62,6 +62,7 @@ export const Composer = ({
     const sent = text;
     if (sent.trim() === "" || post.busy) return;
     setText("");
+    drafts.set(key, "");
     setQuery(undefined);
     setMissed([]);
     const ok = await post.run(async () => setMissed((await postAsOwner({ ...target, text: sent })).unknown_mentions));

@@ -1,6 +1,6 @@
 import type { SqlTransaction } from "apps";
 import { findAgent, requireAgent, type AgentRow } from "./agents.js";
-import { membersOf, requireConversation, type ConversationRow } from "./conversations.js";
+import { conversationName, membersOf, requireConversation, type ConversationRow } from "./conversations.js";
 import { dispatch } from "./delivery.js";
 import { SwitchboardError } from "./errors.js";
 import { requireOpenThread, requireThread, showThread, type GuardedThread } from "./guard.js";
@@ -57,25 +57,35 @@ const guardForNewThread = (tx: SqlTransaction, id: string, [latest]: readonly Wo
   return id;
 };
 
-/** An agent that moves to a thread it was not woken in must also be allowed to go on by the one that woke it. */
-const guardsToPass = (tx: SqlTransaction, thread: GuardedThread, [latest, ...older]: readonly Woken[]): GuardedThread[] =>
-  latest === undefined || [latest, ...older].some((woken) => woken.guard_id === thread.guardId)
-    ? [thread]
-    : [requireThread(tx, latest.thread_id), thread];
+type Verdict =
+  | { readonly status: "pending"; readonly charge: readonly string[] }
+  | { readonly status: "held"; readonly reason: HeldReason }
+  | { readonly status: "failed"; readonly error: string };
 
-interface Hold {
-  readonly by: string;
-  readonly reason: HeldReason;
-}
+/**
+ * An agent that moves to a thread it was not woken in needs a turn from the thread that woke it too.
+ * If that one has none to give, the wake is refused instead of held, since nothing done in the new
+ * thread could release it.
+ */
+const judge = (tx: SqlTransaction, thread: GuardedThread, author: Author, woken: readonly Woken[]): Verdict => {
+  const here = decideWake(thread.guard, author.kind);
+  if (!here.allow) return { status: "held", reason: here.reason };
+  if (author.kind === "owner") return { status: "pending", charge: [] };
+  const [latest] = woken;
+  if (latest === undefined || woken.some(({ thread_id }) => thread_id === thread.id))
+    return { status: "pending", charge: [thread.guardId] };
+  const origin = requireThread(tx, latest.thread_id);
+  const there = decideWake(origin.guard, author.kind);
+  if (there.allow) return { status: "pending", charge: [...new Set([thread.guardId, origin.guardId])] };
+  const place = origin.conversation.kind === "dm" ? "a DM" : `#${conversationName(tx, origin.conversation)}, in a thread`;
+  return {
+    status: "failed",
+    error: `Not sent. @${author.handle} was just woken in ${place} that is ${there.reason === "paused" ? "paused" : "out of turns"}. Retry to send it anyway.`,
+  };
+};
 
-/** Spends a turn on the last guard when all of them let the message wake someone. */
-const passGuards = (tx: SqlTransaction, guards: readonly GuardedThread[], author: Author["kind"]): Hold | undefined => {
-  for (const { guardId, guard } of guards) {
-    const decision = decideWake(guard, author);
-    if (!decision.allow) return { by: guardId, reason: decision.reason };
-  }
-  if (author === "agent") tx.exec("UPDATE guards SET turns_used = turns_used + 1 WHERE id = ?", guards.at(-1)!.guardId);
-  return undefined;
+const charge = (tx: SqlTransaction, guards: readonly string[]) => {
+  for (const guard of guards) tx.exec("UPDATE guards SET turns_used = turns_used + 1 WHERE id = ?", guard);
 };
 
 const locateThread = (tx: SqlTransaction, post: Post, messageId: string, woken: readonly Woken[], now: number): GuardedThread => {
@@ -159,7 +169,8 @@ const save = (env: Env, post: Post): Saved =>
     if (post.author.kind === "owner") {
       tx.exec("UPDATE guards SET turns_used = 0, bonus_turns = 0 WHERE id = ?", thread.guardId);
       tx.exec(
-        "UPDATE deliveries SET status = 'superseded', held_reason = NULL, updated_at = ? WHERE held_by = ? AND status = 'held' AND held_reason = 'turn_limit'",
+        `UPDATE deliveries SET status = 'superseded', held_reason = NULL, updated_at = ?
+         WHERE status = 'held' AND held_reason = 'turn_limit' AND thread_id IN (SELECT id FROM threads WHERE guard_id = ?)`,
         now,
         thread.guardId,
       );
@@ -180,25 +191,34 @@ const save = (env: Env, post: Post): Saved =>
       const kind = wakes(agent, conversation.kind, mentioned.has(agent.handle));
       return kind === undefined ? [] : [{ id: `dlv_${crypto.randomUUID()}`, agent: agent.handle, kind }];
     });
-    const hold = queued.length === 0 ? undefined : passGuards(tx, guardsToPass(tx, requireThread(tx, thread.id), woken), post.author.kind);
-    for (const delivery of queued)
+    const verdict = judge(tx, requireThread(tx, thread.id), post.author, woken);
+    if (queued.length > 0 && verdict.status === "pending") charge(tx, verdict.charge);
+    for (const delivery of queued) {
+      // why: every wake carries the thread's history, so an agent never needs an older one from the same thread.
       tx.exec(
-        `INSERT INTO deliveries (id, message_id, thread_id, agent, kind, status, held_reason, held_by, created_at, updated_at)
+        "UPDATE deliveries SET status = 'superseded', held_reason = NULL, updated_at = ? WHERE status = 'held' AND thread_id = ? AND agent = ?",
+        now,
+        thread.id,
+        delivery.agent,
+      );
+      tx.exec(
+        `INSERT INTO deliveries (id, message_id, thread_id, agent, kind, status, held_reason, error, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         delivery.id,
         id,
         thread.id,
         delivery.agent,
         delivery.kind,
-        hold === undefined ? "pending" : "held",
-        hold?.reason ?? null,
-        hold?.by ?? null,
+        verdict.status,
+        verdict.status === "held" ? verdict.reason : null,
+        verdict.status === "failed" ? verdict.error : null,
         now,
         now,
       );
+    }
     return {
       message: tx.exec<MessageRow>("SELECT * FROM messages WHERE id = ?", id).one(),
-      pending: hold === undefined ? queued.map((delivery) => delivery.id) : [],
+      pending: verdict.status === "pending" ? queued.map((delivery) => delivery.id) : [],
       answerable: queued.length === 0 || recipients.some((agent) => agent.delivery_mode === "pull"),
       unknownMentions: names.filter((name) => !mentioned.has(name)),
       duplicate: false,
@@ -268,39 +288,32 @@ export const post = async (
   };
 };
 
-type Held = { id: string; message_id: string; thread_id: string; agent: string; author_kind: "owner" | "agent" };
+type Held = { id: string; message_id: string; thread_id: string; author_kind: Author["kind"] };
 
-/** An agent gets only its newest held message from each thread, because every wake already carries the thread's history. */
+/** Goes message by message, oldest first, for as long as there are turns. */
 const releaseHeld = (tx: SqlTransaction, guardId: string, now: number): string[] => {
   const held = tx
     .exec<Held>(
-      `SELECT d.id, d.message_id, d.thread_id, d.agent, m.author_kind FROM deliveries d
-       JOIN messages m ON m.id = d.message_id JOIN conversations c ON c.id = m.conversation_id
-       WHERE d.held_by = ? AND d.status = 'held' AND c.archived_at IS NULL ORDER BY d.seq`,
+      `SELECT d.id, d.message_id, d.thread_id, m.author_kind FROM deliveries d
+       JOIN messages m ON m.id = d.message_id JOIN threads t ON t.id = d.thread_id
+       WHERE t.guard_id = ? AND d.status = 'held' ORDER BY d.seq`,
       guardId,
     )
     .toArray();
-  const newest = new Map(held.map((delivery) => [`${delivery.thread_id} ${delivery.agent}`, delivery]));
   const released: string[] = [];
-  const mark = (id: string, status: string, hold?: Hold) =>
-    tx.exec(
-      "UPDATE deliveries SET status = ?, held_reason = ?, held_by = ?, updated_at = ? WHERE id = ?",
-      status,
-      hold?.reason ?? null,
-      hold?.by ?? null,
-      now,
-      id,
-    );
-  const kept = new Set([...newest.values()].map((delivery) => delivery.id));
-  for (const delivery of held) if (!kept.has(delivery.id)) mark(delivery.id, "superseded");
-  const latest = held.filter((delivery) => kept.has(delivery.id));
-  for (const group of Map.groupBy(latest, (delivery) => delivery.message_id).values()) {
-    const thread = requireThread(tx, group[0]!.thread_id);
-    const guards = thread.guardId === guardId ? [thread] : [requireThread(tx, guardId), thread];
-    const hold = passGuards(tx, guards, group[0]!.author_kind);
-    for (const delivery of group) {
-      mark(delivery.id, hold === undefined ? "pending" : "held", hold);
-      if (hold === undefined) released.push(delivery.id);
+  for (const group of Map.groupBy(held, (delivery) => delivery.message_id).values()) {
+    const { thread_id, author_kind } = group[0]!;
+    const decision = decideWake(requireThread(tx, thread_id).guard, author_kind);
+    if (decision.allow && author_kind === "agent") charge(tx, [guardId]);
+    for (const { id } of group) {
+      tx.exec(
+        "UPDATE deliveries SET status = ?, held_reason = ?, updated_at = ? WHERE id = ?",
+        decision.allow ? "pending" : "held",
+        decision.allow ? null : decision.reason,
+        now,
+        id,
+      );
+      if (decision.allow) released.push(id);
     }
   }
   return released;
@@ -322,9 +335,15 @@ export const pauseThread = (env: Env, threadId: string): ThreadState => {
     const now = env.now();
     tx.exec("UPDATE guards SET paused_at = COALESCE(paused_at, ?) WHERE id = ?", now, guardId);
     tx.exec(
-      `UPDATE deliveries SET status = 'held', held_reason = 'paused', held_by = ?, updated_at = ?
-       WHERE status = 'pending' AND claimed_at IS NULL AND thread_id IN (SELECT id FROM threads WHERE guard_id = ?)`,
+      `UPDATE deliveries SET status = 'superseded', updated_at = ?
+       WHERE status = 'pending' AND claimed_at IS NULL AND thread_id IN (SELECT id FROM threads WHERE guard_id = ?)
+         AND EXISTS (SELECT 1 FROM deliveries n WHERE n.thread_id = deliveries.thread_id AND n.agent = deliveries.agent AND n.seq > deliveries.seq)`,
+      now,
       guardId,
+    );
+    tx.exec(
+      `UPDATE deliveries SET status = 'held', held_reason = 'paused', updated_at = ?
+       WHERE status = 'pending' AND claimed_at IS NULL AND thread_id IN (SELECT id FROM threads WHERE guard_id = ?)`,
       now,
       guardId,
     );
