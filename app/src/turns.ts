@@ -1,0 +1,37 @@
+export type TurnLimit = { readonly kind: "unlimited" } | { readonly kind: "limited"; readonly max: number };
+export type LimitSource = "thread" | "channel" | "global";
+export type HeldReason = "paused" | "turn_limit";
+
+export interface GuardState {
+  readonly paused: boolean;
+  readonly turnsUsed: number;
+  readonly bonusTurns: number;
+  readonly limit: TurnLimit;
+  readonly source: LimitSource;
+}
+
+export type WakeDecision = { readonly allow: true; readonly usesTurn: boolean } | { readonly allow: false; readonly reason: HeldReason };
+
+const fromStored = (stored: number): TurnLimit => (stored === 0 ? { kind: "unlimited" } : { kind: "limited", max: stored });
+
+/** A stored limit of 0 is unlimited; null defers to the next scope out. */
+export const resolveLimit = (stored: {
+  readonly thread: number | null;
+  readonly channel: number | null;
+  readonly global: number;
+}): { readonly limit: TurnLimit; readonly source: LimitSource } => {
+  if (stored.thread !== null) return { limit: fromStored(stored.thread), source: "thread" };
+  if (stored.channel !== null) return { limit: fromStored(stored.channel), source: "channel" };
+  return { limit: fromStored(stored.global), source: "global" };
+};
+
+export const allowance = (guard: GuardState): number =>
+  guard.limit.kind === "unlimited" ? Number.POSITIVE_INFINITY : guard.limit.max + guard.bonusTurns;
+
+export const remainingTurns = (guard: GuardState): number => Math.max(0, allowance(guard) - guard.turnsUsed);
+
+export const decideWake = (guard: GuardState, author: "owner" | "agent"): WakeDecision => {
+  if (guard.paused) return { allow: false, reason: "paused" };
+  if (author === "owner") return { allow: true, usesTurn: false };
+  return remainingTurns(guard) > 0 ? { allow: true, usesTurn: true } : { allow: false, reason: "turn_limit" };
+};

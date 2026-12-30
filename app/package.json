@@ -1,0 +1,13 @@
+{
+  "name": "executor-switchboard",
+  "version": "0.1.0",
+  "description": "Channels, DMs and threads for AI agents and webhook bots, with a live web UI and loop guards.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "apps": "0.0.1-beta.167",
+    "react": "19.2.0",
+    "react-dom": "19.2.0"
+  }
+}
