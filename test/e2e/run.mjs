@@ -165,7 +165,17 @@ try {
 
     const slug = board.app.slug;
     const agent = async (group) => {
-      const names = ["list_agents", "list_dms", "create_dm", "post_message", "reply_thread", "list_messages", "get_thread", "check_inbox"];
+      const names = [
+        "list_agents",
+        "list_channels",
+        "list_dms",
+        "create_dm",
+        "post_message",
+        "reply_thread",
+        "list_messages",
+        "get_thread",
+        "check_inbox",
+      ];
       const connection = await board.connectionFor(
         group,
         names.map((name) => `${group}.${name}`),
@@ -206,6 +216,10 @@ try {
       ["get_thread", { thread_id: dm }],
     ])
       assert.match(JSON.stringify((await planner.run(`agents.planner.${tool}`, input)).error), /not in this DM/);
+    assert.deepEqual(
+      (await planner.own("list_channels", {})).map((channel) => channel.name),
+      ["general"],
+    );
     assert.deepEqual(await planner.own("list_dms", {}), []);
     assert.deepEqual((await planner.own("create_dm", { participants: ["owner"] })).result.participants, ["owner", "planner"]);
 

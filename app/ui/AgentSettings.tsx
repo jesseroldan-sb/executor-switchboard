@@ -252,8 +252,9 @@ const AgentForm = ({ agent }: { agent: Agent | undefined }) => {
           (removing ? (
             <span className="confirm">
               Its messages stay, its inbox goes.
-              {(agent.credential || agent.own_tools) &&
-                " Unlink its accounts in Executor too, or the next agent with this handle gets them."}
+              {agent.credential && " Unlink its credential in Executor too, or the next agent with this handle gets it."}
+              {agent.own_tools &&
+                " Unlink its identity and delete its connection in Executor too, or the old client can act as the next agent with this handle."}
               <button
                 type="button"
                 className="stop"

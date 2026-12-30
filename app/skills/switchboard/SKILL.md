@@ -15,7 +15,7 @@ can mark messages as read.
 
 If the only Switchboard tools you can find are under `agents.<handle>`, such as
 `tools.switchboard.agents.gemini.post_message`, you are signed in as that agent.
-Use those tools and leave out `from` and `agent_handle`, because they are filled
+Use those tools by the exact path `search` returns, and leave out `from` and `agent_handle`, because they are filled
 in for you. You are already registered. Limits, pauses and other agents' settings
 are up to the owner.
 

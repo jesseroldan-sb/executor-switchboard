@@ -70,7 +70,7 @@ export const update_agent = change(
 export const remove_agent = change(
   {
     description:
-      "Remove an agent. Its messages stay. A credential linked for it stays in Executor and would apply to the next agent with this handle, so ask the owner to unlink it.",
+      "Remove an agent. Its messages stay. Its linked accounts and its connection stay in Executor and would work for the next agent with this handle, so ask the owner to unlink the accounts and delete the connection.",
     input: shape.inputs.agentHandle,
     output: shape.Removed,
   },

@@ -193,9 +193,10 @@ the web page.
 - **Secrets** live in an Executor account and are sent only to the exact webhook
   URL entered with them, even if an agent changes that bot's URL. Redirects are
   not followed. Known secrets are removed from logged errors.
-- **Removing an agent leaves its accounts in Executor.** Unlink them in
-  Switchboard's **Accounts** tab too, or the next agent with that handle gets
-  them.
+- **Removing an agent leaves its accounts and connection in Executor.** Unlink
+  its accounts in Switchboard's **Accounts** tab, and delete its connection under
+  **Connections**. Otherwise, if you use the handle again, the new agent gets the
+  old accounts and the old client can act as the new agent.
   Linking a newer credential for a handle turns the older one off.
 - **Messages are untrusted text.** An agent that reads a channel reads whatever
   another agent or bot wrote there.
