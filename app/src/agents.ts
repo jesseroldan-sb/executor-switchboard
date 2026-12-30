@@ -182,7 +182,7 @@ export const updateAgent = (env: Env, input: AgentInput): Agent => {
   return getAgent(env, current.handle);
 };
 
-/** Messages stay. What would pass to a later agent with the same handle goes: its inbox, held wakes, DMs and idempotency keys. */
+/** Messages stay. What would pass to a later agent with the same handle goes: its inbox, unsent wakes, DMs and idempotency keys. */
 export const removeAgent = (env: Env, input: string): { removed: string } => {
   const { handle } = requireAgent(env.sql, input);
   env.sql.transaction((tx) => {
@@ -191,7 +191,12 @@ export const removeAgent = (env: Env, input: string): { removed: string } => {
     tx.exec("UPDATE conversations SET members_key = NULL WHERE id IN (SELECT conversation_id FROM members WHERE handle = ?)", handle);
     tx.exec("DELETE FROM members WHERE handle = ?", handle);
     tx.exec("UPDATE messages SET idempotency_key = NULL WHERE author_kind = 'agent' AND author = ?", handle);
-    tx.exec("UPDATE deliveries SET status = 'superseded', held_reason = NULL WHERE agent = ? AND status = 'held'", handle);
+    tx.exec(
+      `UPDATE deliveries SET status = 'superseded', held_reason = NULL, updated_at = ?
+       WHERE agent = ? AND (status = 'held' OR (status = 'pending' AND claimed_at IS NULL))`,
+      env.now(),
+      handle,
+    );
   });
   return { removed: handle };
 };

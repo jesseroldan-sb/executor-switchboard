@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { removeAgent } from "../app/src/agents.js";
 import { archiveChannel, createChannel, createDm, updateChannel } from "../app/src/conversations.js";
 import { addTurns, pauseThread, post, resumeThread, setThreadLimit } from "../app/src/messaging.js";
 import { updateSettings } from "../app/src/settings.js";
-import { retryDelivery } from "../app/src/delivery.js";
 import { decideWake, resolveLimit, type GuardState } from "../app/src/turns.js";
 import { getThread } from "../app/src/views.js";
 import { board, type Board } from "./harness.js";
@@ -140,58 +140,45 @@ describe("limits", () => {
     expect(state(message.id)).toMatchObject({ limit: { max: 2 }, limit_source: "channel" });
   });
 
-  it("cannot be dodged by moving to a DM or an older thread, and leaves nothing behind to go off later", async () => {
+  it("leaves DMs and existing threads to their own limit and pause", async () => {
+    globalLimit(1);
     const old = await kickOff();
     const dm = createDm(b.env, ["ping", "pong"]).id;
-    b.advance(16 * 60_000);
     const thread = await kickOff();
     pauseThread(b.env, thread);
     const before = b.calls.length;
     await b.say("ping", dm, "carry on here");
     await b.say("ping", { threadId: old }, "@pong or here");
-    expect(b.calls).toHaveLength(before);
-    expect(state(dm)).toMatchObject({ held_wakes: 0, turns_used: 0 });
-    await resumeThread(b.env, thread);
-    expect(b.calls).toHaveLength(before);
-    const [delivery] = getThread(b.env.sql, dm, {}).messages[0]!.deliveries;
-    expect(delivery).toMatchObject({
-      status: "failed",
-      attempts: 0,
-      error: expect.stringContaining("woken in #general, in a thread that is paused"),
-    });
-    await retryDelivery(b.env, delivery!.id);
-    expect(b.calls.at(-1)!.body.message.text).toBe("carry on here");
+    expect(b.calls).toHaveLength(before + 2);
+    expect(state(thread)).toMatchObject({ turns_used: 0, held_wakes: 0 });
+    await b.say("pong", dm, "again");
+    expect(b.calls).toHaveLength(before + 2);
+    expect(state(dm)).toMatchObject({ turns_used: 1, held_wakes: 1 });
   });
 
-  it("charges a move to the thread that woke the agent as well", async () => {
-    globalLimit(1);
-    const dms = ["pong", "third", "fourth"].map((other) => {
-      if (other !== "pong") b.webhookBot(other);
-      return createDm(b.env, ["ping", other]).id;
-    });
+  it("ties a new thread to the last wake that was sent, not to one still waiting", async () => {
     const thread = await kickOff();
+    pauseThread(b.env, thread);
+    b.advance(1000);
+    await post(b.env, { author: { kind: "owner" }, target: { channel: "general" }, text: "@ping later", deferDelivery: true });
     const before = b.calls.length;
-    for (const dm of dms) await b.say("ping", dm, "hello");
-    expect(b.calls).toHaveLength(before + 1);
-    expect(state(thread)).toMatchObject({ turns_used: 1, remaining_turns: 0 });
-  });
-
-  it("keeps a strict channel's limit when the exchange moves back to a looser one", async () => {
-    createChannel(b.env, { name: "tight", max_autonomous_turns: 1 });
-    await kickOff();
-    await b.say("ping", "tight", "@pong one");
-    const before = b.calls.length;
-    await b.say("pong", "general", "@ping two");
+    const { message } = await b.say("ping", "general", "@pong new thread");
     expect(b.calls).toHaveLength(before);
+    expect(state(message.id).paused).toBe(true);
   });
 
-  it("lets an agent woken in two threads answer in one while the other is paused", async () => {
-    const first = await kickOff();
-    const second = await kickOff();
-    pauseThread(b.env, second);
-    const before = b.calls.length;
-    await b.say("ping", { threadId: first }, "@pong go");
-    expect(b.calls).toHaveLength(before + 1);
+  it("does not wake a new agent with a deferred post meant for a removed one", async () => {
+    const { message } = await post(b.env, {
+      author: { kind: "owner" },
+      target: { channel: "general" },
+      text: "@ping later",
+      deferDelivery: true,
+    });
+    removeAgent(b.env, "ping");
+    pauseThread(b.env, message.id);
+    b.webhookBot("ping");
+    expect(await resumeThread(b.env, message.id)).toMatchObject({ released_wakes: 0 });
+    expect(b.calls).toHaveLength(0);
   });
 
   it("drops wakes held for lack of turns once the owner steps in", async () => {

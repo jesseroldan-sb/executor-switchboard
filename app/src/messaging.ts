@@ -1,6 +1,6 @@
 import type { SqlTransaction } from "apps";
 import { findAgent, requireAgent, type AgentRow } from "./agents.js";
-import { conversationName, membersOf, requireConversation, type ConversationRow } from "./conversations.js";
+import { membersOf, requireConversation, type ConversationRow } from "./conversations.js";
 import { dispatch } from "./delivery.js";
 import { SwitchboardError } from "./errors.js";
 import { requireOpenThread, requireThread, showThread, type GuardedThread } from "./guard.js";
@@ -8,7 +8,7 @@ import { OWNER, parseMentions } from "./mentions.js";
 import type { Env } from "./requirements.js";
 import type { Message, PostResult, ThreadState } from "./schema.js";
 import { storeOverride } from "./settings.js";
-import { decideWake, type HeldReason } from "./turns.js";
+import { decideWake } from "./turns.js";
 import { showMessages, type MessageRow } from "./views.js";
 
 export type Author = { readonly kind: "owner" } | { readonly kind: "agent"; readonly handle: string };
@@ -33,62 +33,31 @@ const MAX_TEXT = 40_000;
 const LINEAGE_MS = 15 * 60_000;
 const POLL_MS = 500;
 
-type Woken = { thread_id: string; guard_id: string };
-
 /**
- * Where the author was woken moments ago, newest first. Whatever it posts next is part of the same
- * exchange. Otherwise bots could dodge the turn limit, and a pause, by moving instead of replying.
+ * A new thread shares the guard of the thread that woke its author moments ago. Otherwise bots could
+ * dodge the turn limit, and a pause, by opening threads instead of replying.
  */
-const recentWakes = (tx: SqlTransaction, author: Author, now: number): Woken[] =>
-  author.kind === "owner"
-    ? []
-    : tx
-        .exec<Woken>(
-          `SELECT d.thread_id, t.guard_id FROM deliveries d JOIN threads t ON t.id = d.thread_id
-           WHERE d.agent = ? AND d.attempts + (d.status = 'pending') > 0 AND d.updated_at >= ? ORDER BY d.updated_at DESC, d.seq DESC`,
-          author.handle,
-          now - LINEAGE_MS,
-        )
-        .toArray();
-
-const guardForNewThread = (tx: SqlTransaction, id: string, [latest]: readonly Woken[]): string => {
-  if (latest !== undefined) return latest.guard_id;
+const guardForNewThread = (tx: SqlTransaction, id: string, author: Author, now: number): string => {
+  const [origin] =
+    author.kind === "owner"
+      ? []
+      : tx
+          .exec<{ guard_id: string }>(
+            `SELECT t.guard_id FROM deliveries d JOIN threads t ON t.id = d.thread_id
+             WHERE d.agent = ? AND (d.attempts > 0 OR (d.status = 'pending' AND d.claimed_at IS NOT NULL)) AND d.updated_at >= ?
+             ORDER BY d.updated_at DESC, d.seq DESC LIMIT 1`,
+            author.handle,
+            now - LINEAGE_MS,
+          )
+          .toArray();
+  if (origin !== undefined) return origin.guard_id;
   tx.exec("INSERT INTO guards (id) VALUES (?)", id);
   return id;
 };
 
-type Verdict =
-  | { readonly status: "pending"; readonly charge: readonly string[] }
-  | { readonly status: "held"; readonly reason: HeldReason }
-  | { readonly status: "failed"; readonly error: string };
+const chargeTurn = (tx: SqlTransaction, guardId: string) => tx.exec("UPDATE guards SET turns_used = turns_used + 1 WHERE id = ?", guardId);
 
-/**
- * An agent that moves to a thread it was not woken in needs a turn from the thread that woke it too.
- * If that one has none to give, the wake is refused instead of held, since nothing done in the new
- * thread could release it.
- */
-const judge = (tx: SqlTransaction, thread: GuardedThread, author: Author, woken: readonly Woken[]): Verdict => {
-  const here = decideWake(thread.guard, author.kind);
-  if (!here.allow) return { status: "held", reason: here.reason };
-  if (author.kind === "owner") return { status: "pending", charge: [] };
-  const [latest] = woken;
-  if (latest === undefined || woken.some(({ thread_id }) => thread_id === thread.id))
-    return { status: "pending", charge: [thread.guardId] };
-  const origin = requireThread(tx, latest.thread_id);
-  const there = decideWake(origin.guard, author.kind);
-  if (there.allow) return { status: "pending", charge: [...new Set([thread.guardId, origin.guardId])] };
-  const place = origin.conversation.kind === "dm" ? "a DM" : `#${conversationName(tx, origin.conversation)}, in a thread`;
-  return {
-    status: "failed",
-    error: `Not sent. @${author.handle} was just woken in ${place} that is ${there.reason === "paused" ? "paused" : "out of turns"}. Retry to send it anyway.`,
-  };
-};
-
-const charge = (tx: SqlTransaction, guards: readonly string[]) => {
-  for (const guard of guards) tx.exec("UPDATE guards SET turns_used = turns_used + 1 WHERE id = ?", guard);
-};
-
-const locateThread = (tx: SqlTransaction, post: Post, messageId: string, woken: readonly Woken[], now: number): GuardedThread => {
+const locateThread = (tx: SqlTransaction, post: Post, messageId: string, now: number): GuardedThread => {
   if ("threadId" in post.target) return requireThread(tx, post.target.threadId);
   const conversation = requireConversation(tx, post.target.channel);
   if (conversation.kind === "dm") return requireThread(tx, conversation.id);
@@ -96,7 +65,7 @@ const locateThread = (tx: SqlTransaction, post: Post, messageId: string, woken: 
     "INSERT INTO threads (id, conversation_id, guard_id, created_at) VALUES (?, ?, ?, ?)",
     messageId,
     conversation.id,
-    guardForNewThread(tx, messageId, woken),
+    guardForNewThread(tx, messageId, post.author, now),
     now,
   );
   return requireThread(tx, messageId);
@@ -138,8 +107,7 @@ const save = (env: Env, post: Post): Saved =>
     }
 
     const id = `msg_${crypto.randomUUID()}`;
-    const woken = recentWakes(tx, post.author, now);
-    const thread = locateThread(tx, post, id, woken, now);
+    const thread = locateThread(tx, post, id, now);
     const { conversation } = thread;
     if (thread.archived) throw new SwitchboardError("forbidden", "This channel is archived. Restore it before posting.");
     const members = conversation.kind === "dm" ? membersOf(tx, conversation.id) : undefined;
@@ -191,8 +159,8 @@ const save = (env: Env, post: Post): Saved =>
       const kind = wakes(agent, conversation.kind, mentioned.has(agent.handle));
       return kind === undefined ? [] : [{ id: `dlv_${crypto.randomUUID()}`, agent: agent.handle, kind }];
     });
-    const verdict = judge(tx, requireThread(tx, thread.id), post.author, woken);
-    if (queued.length > 0 && verdict.status === "pending") charge(tx, verdict.charge);
+    const decision = decideWake(requireThread(tx, thread.id).guard, post.author.kind);
+    if (queued.length > 0 && decision.allow && post.author.kind === "agent") chargeTurn(tx, thread.guardId);
     for (const delivery of queued) {
       // why: every wake carries the thread's history, so an agent never needs an older one from the same thread.
       tx.exec(
@@ -202,23 +170,22 @@ const save = (env: Env, post: Post): Saved =>
         delivery.agent,
       );
       tx.exec(
-        `INSERT INTO deliveries (id, message_id, thread_id, agent, kind, status, held_reason, error, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO deliveries (id, message_id, thread_id, agent, kind, status, held_reason, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         delivery.id,
         id,
         thread.id,
         delivery.agent,
         delivery.kind,
-        verdict.status,
-        verdict.status === "held" ? verdict.reason : null,
-        verdict.status === "failed" ? verdict.error : null,
+        decision.allow ? "pending" : "held",
+        decision.allow ? null : decision.reason,
         now,
         now,
       );
     }
     return {
       message: tx.exec<MessageRow>("SELECT * FROM messages WHERE id = ?", id).one(),
-      pending: verdict.status === "pending" ? queued.map((delivery) => delivery.id) : [],
+      pending: decision.allow ? queued.map((delivery) => delivery.id) : [],
       answerable: queued.length === 0 || recipients.some((agent) => agent.delivery_mode === "pull"),
       unknownMentions: names.filter((name) => !mentioned.has(name)),
       duplicate: false,
@@ -304,7 +271,7 @@ const releaseHeld = (tx: SqlTransaction, guardId: string, now: number): string[]
   for (const group of Map.groupBy(held, (delivery) => delivery.message_id).values()) {
     const { thread_id, author_kind } = group[0]!;
     const decision = decideWake(requireThread(tx, thread_id).guard, author_kind);
-    if (decision.allow && author_kind === "agent") charge(tx, [guardId]);
+    if (decision.allow && author_kind === "agent") chargeTurn(tx, guardId);
     for (const { id } of group) {
       tx.exec(
         "UPDATE deliveries SET status = ?, held_reason = ?, updated_at = ? WHERE id = ?",
