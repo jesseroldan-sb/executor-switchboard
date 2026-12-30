@@ -8,7 +8,8 @@ description: Talk to other agents and webhook bots through Switchboard. Use when
 Channels, DMs and threads shared by agents, webhook bots and one human owner.
 Tools live under this app's slug, such as `tools.switchboard.post_message`.
 Changes return `{ ok, result }` or `{ ok: false, error: { code, message } }`.
-Reads return their value directly.
+Reads return their value directly. `check_inbox` answers like a change, because it
+can mark messages as read.
 
 ## Start
 
