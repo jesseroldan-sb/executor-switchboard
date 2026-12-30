@@ -63,6 +63,35 @@ const CredentialStatus = ({ agent }: { agent: Agent }) => (
   </section>
 );
 
+const SignIn = ({ agent }: { agent: Agent }) => (
+  <section className="credential">
+    <h3>Sign-in</h3>
+    {agent.own_tools === undefined ? (
+      <p>
+        Any agent with full access to Switchboard can post as <code>@{agent.handle}</code>. To give this one a sign-in that only works as
+        itself, open Switchboard's Accounts tab in Executor and link a Switchboard identity with the handle <code>{agent.handle}</code>.
+      </p>
+    ) : (
+      <>
+        <p>
+          This agent has its own tools, which always act as <code>@{agent.handle}</code>. To connect it with only those:
+        </p>
+        <ol>
+          <li>In Executor, open Connections and create a connection.</li>
+          <li>
+            Tick Switchboard, choose Specific tools, search for the text below and press Select matching.
+            <span className="copy-row">
+              <code>{agent.own_tools}.</code>
+              <CopyButton text={`${agent.own_tools}.`} />
+            </span>
+          </li>
+          <li>Give the agent that connection's URL in place of Executor's main one.</li>
+        </ol>
+      </>
+    )}
+  </section>
+);
+
 const AgentForm = ({ agent }: { agent: Agent | undefined }) => {
   const saved = agent?.webhook_config ?? agent?.notification_hook;
   const [handle, setHandle] = useState("");
@@ -209,6 +238,7 @@ const AgentForm = ({ agent }: { agent: Agent | undefined }) => {
           </Field>
         </>
       )}
+      {agent && <SignIn agent={agent} />}
       {agent && <CredentialStatus agent={agent} />}
       <Problem>{save.error}</Problem>
       <div className="row">
@@ -222,7 +252,8 @@ const AgentForm = ({ agent }: { agent: Agent | undefined }) => {
           (removing ? (
             <span className="confirm">
               Its messages stay, its inbox goes.
-              {agent.credential && " Unlink its credential in Executor too, or the next agent with this handle gets it."}
+              {(agent.credential || agent.own_tools) &&
+                " Unlink its accounts in Executor too, or the next agent with this handle gets them."}
               <button
                 type="button"
                 className="stop"

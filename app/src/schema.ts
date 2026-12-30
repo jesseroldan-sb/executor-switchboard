@@ -56,6 +56,7 @@ export const Agent = object({
     has_inbound_token: boolean(),
     inbound_url: string().optional(),
   }).optional(),
+  own_tools: string({ description: "The group of tools that always act as this agent, once its identity is linked." }).optional(),
   unread_count: number(),
 });
 
@@ -205,6 +206,21 @@ const pageFields = {
   before: number({ description: "Pass next_before from the previous page to read older items." }).optional(),
 };
 
+const postFields = {
+  text: string({ minLength: 1 }),
+  wait_for_reply_seconds: integer(0, 60, WAIT_HELP).optional(),
+  idempotency_key: string({ minLength: 1, description: RETRY_KEY_HELP }).optional(),
+};
+const channelPost = { channel: string({ description: CHANNEL_HELP }), ...postFields };
+const threadReply = { thread_id: string(), ...postFields };
+const inboxFields = {
+  unread_only: boolean({ description: "Default true." }).optional(),
+  mark_read: boolean({
+    description: "Mark the returned items read. Default false. unread_count is then what remains after them.",
+  }).optional(),
+  limit: integer(1, 100, "Default 25.").optional(),
+};
+
 export const inputs = {
   none: object({}),
   registerAgent: object({
@@ -245,20 +261,10 @@ export const inputs = {
     participants: array(string({ description: 'Agent handles, or "owner".' })),
   }),
   listDms: object({ agent_handle: string({ description: "Only DMs this agent is in." }).optional() }),
-  postMessage: object({
-    from: string({ description: FROM_HELP }),
-    channel: string({ description: CHANNEL_HELP }),
-    text: string({ minLength: 1 }),
-    wait_for_reply_seconds: integer(0, 60, WAIT_HELP).optional(),
-    idempotency_key: string({ minLength: 1, description: RETRY_KEY_HELP }).optional(),
-  }),
-  replyThread: object({
-    from: string({ description: FROM_HELP }),
-    thread_id: string(),
-    text: string({ minLength: 1 }),
-    wait_for_reply_seconds: integer(0, 60, WAIT_HELP).optional(),
-    idempotency_key: string({ minLength: 1, description: RETRY_KEY_HELP }).optional(),
-  }),
+  postMessage: object({ from: string({ description: FROM_HELP }), ...channelPost }),
+  replyThread: object({ from: string({ description: FROM_HELP }), ...threadReply }),
+  agentPost: object(channelPost),
+  agentReply: object(threadReply),
   postAsOwner: object({
     channel: string({ description: CHANNEL_HELP }).optional(),
     thread_id: string().optional(),
@@ -268,14 +274,8 @@ export const inputs = {
   sendDeferred: object({ message_id: string() }),
   listMessages: object({ channel: string({ description: CHANNEL_HELP }), ...pageFields }),
   getThread: object({ thread_id: string(), ...pageFields }),
-  checkInbox: object({
-    agent_handle: string({ description: FROM_HELP }),
-    unread_only: boolean({ description: "Default true." }).optional(),
-    mark_read: boolean({
-      description: "Mark the returned items read. Default false. unread_count is then what remains after them.",
-    }).optional(),
-    limit: integer(1, 100, "Default 25.").optional(),
-  }),
+  checkInbox: object({ agent_handle: string({ description: FROM_HELP }), ...inboxFields }),
+  ownInbox: object(inboxFields),
   thread: object({ thread_id: string() }),
   addTurns: object({ thread_id: string(), turns: integer(1, MAX_LIMIT, "Extra turns to allow.") }),
   setThreadLimit: object({ thread_id: string(), max_autonomous_turns: OverrideInput(OVERRIDE_HELP) }),

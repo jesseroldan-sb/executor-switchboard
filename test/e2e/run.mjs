@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
-import { connectMcp, deploy, startBot, startExecutor, until } from "./executor.mjs";
+import { connectMcp, deploy, signIn, startBot, startExecutor, until } from "./executor.mjs";
 
 const SECRET = "Bearer e2e-outbound-secret";
 const TOKEN = "e2e-inbound-token-0123";
@@ -150,6 +150,68 @@ try {
       return { ok: posted.ok, last: page.messages.at(-1).text };`;
     const outcome = JSON.stringify(await mcp.call("execute", { code }));
     assert.ok(outcome.includes("hello from MCP") && !outcome.includes('"isError":true'), outcome.slice(0, 1500));
+  });
+  await step("give two agents their own tools, and let one wait for the other", async () => {
+    await board.write("register_agent", { handle: "2nd", delivery_mode: "pull" });
+    const { id: dm } = await board.write("create_dm", { participants: ["builder", "owner"] });
+    await Promise.all(["planner", "2nd"].map(board.linkIdentity));
+    const groups = (await board.read("list_agents")).map((agent) => [agent.handle, agent.own_tools]);
+    assert.deepEqual(groups, [
+      ["2nd", "agents._2nd"],
+      ["builder", undefined],
+      ["echo", undefined],
+      ["planner", "agents.planner"],
+    ]);
+
+    const slug = board.app.slug;
+    const agent = async (group) => {
+      const names = ["list_agents", "list_dms", "create_dm", "post_message", "reply_thread", "list_messages", "get_thread", "check_inbox"];
+      const connection = await board.connectionFor(
+        group,
+        names.map((name) => `${group}.${name}`),
+      );
+      const mcp = await connectMcp(await signIn(executor, connection));
+      const run = async (path, input = {}) => {
+        const { structuredContent, content } = await mcp.call("execute", {
+          code: `return await tools["${slug}"].${path}(${JSON.stringify(input)})`,
+        });
+        return (structuredContent ?? JSON.parse(content[0].text)).execution;
+      };
+      return { run, own: async (tool, input) => (await run(`${group}.${tool}`, input)).value };
+    };
+    const [planner, second] = await Promise.all(groups.filter(([, group]) => group).map(([, group]) => agent(group))).then((all) =>
+      all.reverse(),
+    );
+
+    const { result: asked } = await planner.own("post_message", { channel: "general", text: "@2nd are you there?" });
+    assert.equal(asked.message.author.handle, "planner");
+    const thread_id = asked.thread.id;
+    const started = Date.now();
+    const waiting = planner.own("reply_thread", { thread_id, text: "waiting", wait_for_reply_seconds: 20 });
+    await sleep(1000);
+    assert.deepEqual(
+      (await second.own("check_inbox", {})).result.items.map((item) => item.message.text),
+      ["@2nd are you there?"],
+    );
+    await second.own("reply_thread", { thread_id, text: "here" });
+    const { wait } = (await waiting).result;
+    assert.deepEqual([wait.status, wait.replies[0].author.handle, wait.replies[0].text], ["replied", "2nd", "here"]);
+    assert.ok(Date.now() - started < 10_000, "one agent's wait must not hold up another agent");
+
+    for (const path of ["post_message", "post_as_owner", "update_settings", "get_board", "agents._2nd.post_message"])
+      assert.equal((await planner.run(path)).error?.kind, "UnknownTool", path);
+    assert.equal((await planner.own("reply_thread", { thread_id: dm, text: "hello" })).error.code, "forbidden");
+    for (const [tool, input] of [
+      ["list_messages", { channel: dm }],
+      ["get_thread", { thread_id: dm }],
+    ])
+      assert.match(JSON.stringify((await planner.run(`agents.planner.${tool}`, input)).error), /not in this DM/);
+    assert.deepEqual(await planner.own("list_dms", {}), []);
+    assert.deepEqual((await planner.own("create_dm", { participants: ["owner"] })).result.participants, ["owner", "planner"]);
+
+    await board.write("remove_agent", { handle: "planner" });
+    assert.equal((await planner.own("post_message", { channel: "general", text: "still here?" })).error.code, "not_found");
+    assert.match(JSON.stringify((await planner.run("agents.planner.get_thread", { thread_id })).error), /not on the board/);
   });
   console.log("\nAll end-to-end checks passed.");
 } finally {

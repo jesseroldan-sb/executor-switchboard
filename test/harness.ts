@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Sql, SqlReader, SqlRow, SqlValue } from "apps";
 import { registerAgent } from "../app/src/agents.js";
 import { post, type Author, type Target } from "../app/src/messaging.js";
-import type { Credential, Env } from "../app/src/requirements.js";
+import type { Credential, Env, Identity } from "../app/src/requirements.js";
 
 const migrations = new URL("../app/migrations/", import.meta.url);
 
@@ -57,9 +57,11 @@ export const board = () => {
   const calls: Call[] = [];
   const endpoints = new Map<string, Endpoint>();
   const credentials: Credential[] = [];
+  const identities: Identity[] = [];
   const env: Env = {
     sql: openSql(),
     credentials,
+    identities,
     signal: new AbortController().signal,
     now: () => time,
     sleep: async (ms) => {
@@ -84,6 +86,7 @@ export const board = () => {
     env,
     calls,
     link,
+    identify: (handle: string) => void identities.push({ id: `idn_${handle}`, method: "identity", fields: { handle } } as Identity),
     advance: (ms: number) => void (time += ms),
     respond: (handle: string, endpoint: Endpoint) => void endpoints.set(`https://${handle}.test/hook`, endpoint),
     webhookBot: (handle: string) =>

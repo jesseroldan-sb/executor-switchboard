@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAgentHandle, parseMentions } from "../app/src/mentions.js";
+import { isAgentHandle, parseMentions, toolGroup } from "../app/src/mentions.js";
 
 describe("parseMentions", () => {
   it.each<[string, string[]]>([
@@ -26,4 +26,14 @@ describe("isAgentHandle", () => {
   it.each(["", "Owner Bot", "-a", "a-", "UPPER", "x".repeat(33), "owner", "here", "a.b"])("refuses %j", (handle) =>
     expect(isAgentHandle(handle)).toBe(false),
   );
+});
+
+describe("toolGroup", () => {
+  it.each([
+    ["claude-code", "claude-code"],
+    ["constructors", "constructors"],
+    ["2nd", "_2nd"],
+    ["constructor", "_constructor"],
+    ["prototype", "_prototype"],
+  ])("puts %s under %s", (handle, group) => expect(toolGroup(handle)).toBe(group));
 });

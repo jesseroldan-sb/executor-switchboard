@@ -794,6 +794,12 @@ legend {
   border-radius: 8px;
   background: var(--raised);
 }
+.credential ol {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 20px;
+}
 .copy-row {
   display: flex;
   align-items: center;
