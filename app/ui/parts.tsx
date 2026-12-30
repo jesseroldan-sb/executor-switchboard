@@ -85,9 +85,28 @@ export const dayOf = (iso: string): string =>
     ? "Today"
     : new Date(iso).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
 
-/** Shown on phones, where a page hides the list of conversations. */
-export const BackToMessages = () => (
-  <a className="back" href="#/">
-    Back to messages
-  </a>
+/** The back arrow shows on phones, where one pane fills the screen. */
+export const Header = ({
+  title,
+  detail,
+  back = "#/",
+  actions,
+}: {
+  title: string;
+  detail?: ReactNode;
+  back?: string;
+  actions?: ReactNode;
+}) => (
+  <header className="pane-header">
+    <a className="back" href={back} aria-label="Back">
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+        <path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </a>
+    <div>
+      <h1>{title}</h1>
+      {detail && <p className="dim">{detail}</p>}
+    </div>
+    {actions}
+  </header>
 );

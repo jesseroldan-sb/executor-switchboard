@@ -4,7 +4,7 @@ import type { Directory } from "./api.js";
 import { Composer } from "./Composer.js";
 import { GuardPanel } from "./GuardPanel.js";
 import { MessageItem, MessageList } from "./Messages.js";
-import { dmTitle, Problem } from "./parts.js";
+import { dmTitle, Header, Problem } from "./parts.js";
 import { go, href, NEW } from "./route.js";
 import { useMarkSeen } from "./unread.js";
 
@@ -77,21 +77,6 @@ const Feed = ({
       </button>
     )}
   </Scroller>
-);
-
-const Header = ({ title, detail, back, actions }: { title: string; detail?: ReactNode; back: string; actions?: ReactNode }) => (
-  <header className="pane-header">
-    <a className="back" href={back} aria-label="Back">
-      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-        <path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    </a>
-    <div>
-      <h1>{title}</h1>
-      {detail && <p className="dim">{detail}</p>}
-    </div>
-    {actions}
-  </header>
 );
 
 const ARCHIVED = (

@@ -4,7 +4,7 @@ import { useBoard, type BoardRequest } from "./api.js";
 import { ChannelView, DmView } from "./Conversation.js";
 import type { LogFilter } from "./DeliveryLog.js";
 import { NewDm } from "./NewDm.js";
-import { BackToMessages } from "./parts.js";
+import { Header } from "./parts.js";
 import { href, NEW, useRoute, type Route } from "./route.js";
 import { Settings } from "./Settings.js";
 import { Sidebar } from "./Sidebar.js";
@@ -97,11 +97,12 @@ const App = () => {
         />
       ) : (
         <main className="page">
-          <BackToMessages />
-          <h1>That conversation is not here</h1>
-          <p>
-            The link may be old. Pick a channel, or <a href={href({ page: "settings", tab: "channels", edit: NEW })}>add one</a>.
-          </p>
+          <Header title="That conversation is not here" />
+          <div className="page-body">
+            <p>
+              The link may be old. Pick a channel, or <a href={href({ page: "settings", tab: "channels", edit: NEW })}>add one</a>.
+            </p>
+          </div>
         </main>
       )}
     </div>
