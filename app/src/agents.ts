@@ -1,6 +1,6 @@
 import type { JsonValue, SqlReader } from "apps";
 import { SwitchboardError } from "./errors.js";
-import { isAgentHandle, normalizeHandle } from "./mentions.js";
+import { isAgentHandle, normalizeHandle, toolGroup } from "./mentions.js";
 import { checkTemplate } from "./payload.js";
 import type { Credential, Env, ReadEnv } from "./requirements.js";
 import type { Agent, HookInput } from "./schema.js";
@@ -115,6 +115,9 @@ const showAgent = (env: ReadEnv, agent: AgentRow, unread: number): Agent => {
       (agent.delivery_mode === "webhook" ? { webhook_config: showHook(agent) } : { notification_hook: showHook(agent) })),
     status: agent.has_hook !== 0 && hookUrl(agent, credential) === undefined ? "needs_setup" : "ready",
     ...(credential !== undefined && { credential: showCredential(env.sql, credential) }),
+    ...(env.identities.some((identity) => normalizeHandle(identity.fields.handle) === agent.handle) && {
+      own_tools: `agents.${toolGroup(agent.handle)}`,
+    }),
     unread_count: unread,
   };
 };

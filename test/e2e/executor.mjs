@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createSocket } from "node:net";
@@ -121,15 +122,86 @@ export const deploy = async ({ base, key }, name) => {
     write: operation("mutate"),
     linkCredential: (label, fields) =>
       request("POST", `/dashboard/api/apps/${app.id}/accounts/app/bots/connections`, { method: "credential", label, fields }),
+    linkIdentity: (handle) =>
+      request("POST", `/dashboard/api/apps/${app.id}/accounts/app/identities/connections`, {
+        method: "identity",
+        label: handle,
+        fields: { handle },
+      }),
+    connectionFor: (name, tools) =>
+      request("POST", "/dashboard/api/mcp/connections", {
+        id: `e2e-${randomBytes(8).toString("hex")}`,
+        name,
+        apps: [{ app: app.id, runsAs: [{ kind: "app" }], tools: { kind: "selected", names: tools } }],
+      }),
   };
 };
 
+const json = async (response) => {
+  const text = await response.text();
+  if (!response.ok) throw new Error(`${response.url}: ${response.status} ${text.slice(0, 500)}`);
+  return JSON.parse(text);
+};
+const postJson = (url, body, headers = {}) =>
+  fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+
+/** Signs a new OAuth client in to one connection, as a hosted assistant does, with the owner pressing Connect. */
+export const signIn = async ({ base, key }, { url }) => {
+  const pair = await json(await postJson(`${base}/auth/pair`, {}, { authorization: `Bearer ${key}` }));
+  const session = await postJson(`${base}/auth/exchange`, { token: new URL(pair.url).hash.replace("#pair=", "") }, { origin: base });
+  const cookie = session.headers
+    .getSetCookie()
+    .map((value) => value.split(";")[0])
+    .join("; ");
+  const meta = await json(await fetch(`${base}/.well-known/oauth-authorization-server`));
+  const redirect = "http://127.0.0.1:9/callback";
+  const { client_id } = await json(
+    await postJson(meta.registration_endpoint, {
+      client_name: "switchboard-e2e",
+      redirect_uris: [redirect],
+      token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+    }),
+  );
+  const verifier = randomBytes(32).toString("base64url");
+  const query = new URLSearchParams({
+    response_type: "code",
+    client_id,
+    redirect_uri: redirect,
+    scope: "mcp offline_access",
+    state: "e2e",
+    resource: url,
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    code_challenge_method: "S256",
+  });
+  const page = await json(await fetch(`${meta.authorization_endpoint}?${query}`, { headers: { cookie } }));
+  const consent = new URL(page.url, base);
+  const approved = await json(
+    await postJson(`${base}/api/auth/oauth2/consent`, { accept: true, oauth_query: consent.search.slice(1) }, { cookie, origin: base }),
+  );
+  const token = await json(
+    await fetch(meta.token_endpoint, {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: new URL(approved.url).searchParams.get("code"),
+        redirect_uri: redirect,
+        client_id,
+        code_verifier: verifier,
+        resource: url,
+      }),
+    }),
+  );
+  return { url, key: token.access_token };
+};
+
 /** A minimal MCP client over Streamable HTTP, so the tools run the way an agent runs them. */
-export const connectMcp = async ({ base, key }) => {
+export const connectMcp = async ({ base, key, url = `${base}/mcp` }) => {
   let session;
   let id = 0;
   const send = async (method, params, notification = false) => {
-    const response = await fetch(`${base}/mcp`, {
+    const response = await fetch(url, {
       method: "POST",
       headers: {
         authorization: `Bearer ${key}`,

@@ -97,5 +97,6 @@ export const inbound = {
   unregister: async (ctx, { subscriptionId }) => {
     ctx.sql.exec("DELETE FROM inbound_endpoints WHERE subscription_id = ?", subscriptionId);
   },
-  handle: (ctx, { account, request }) => receiveReply(writeEnv(ctx), account, request),
+  // why: the type covers every account of the app, but `account` above selects bots.
+  handle: (ctx, { account, request }) => receiveReply(writeEnv(ctx), account as Credential, request),
 } satisfies Webhook<HookContext, typeof empty, typeof empty>;

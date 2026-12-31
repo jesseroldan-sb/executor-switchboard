@@ -1,4 +1,4 @@
-import { array, mutation, query, router, type Infer, type Schema } from "apps";
+import { array, mutation, query, type Infer, type Schema } from "apps";
 import { listAgents, registerAgent, removeAgent, updateAgent } from "./agents.js";
 import { getBoard } from "./board.js";
 import { archiveChannel, createChannel, createDm, listChannels, listDms, updateChannel } from "./conversations.js";
@@ -16,7 +16,7 @@ interface Outcome<T> {
   readonly error?: { readonly code: string; readonly message: string };
 }
 
-const change = <Input, Output>(
+export const change = <Input, Output>(
   options: { readonly description: string; readonly input: Schema<Input, boolean>; readonly output: Schema<Output, boolean> },
   run: (env: Env, input: Input) => Output | Promise<Output>,
 ) =>
@@ -32,7 +32,7 @@ const change = <Input, Output>(
     },
   );
 
-const optional = <K extends string, V>(key: K, value: V | undefined) =>
+export const optional = <K extends string, V>(key: K, value: V | undefined) =>
   (value === undefined ? {} : { [key]: value }) as { readonly [Key in K]?: V };
 
 const ownerTarget = (input: Infer<typeof shape.inputs.postAsOwner>): Target => {
@@ -70,7 +70,7 @@ export const update_agent = change(
 export const remove_agent = change(
   {
     description:
-      "Remove an agent. Its messages stay. A credential linked for it stays in Executor and would apply to the next agent with this handle, so ask the owner to unlink it.",
+      "Remove an agent. Its messages stay. Its linked accounts and its connection stay in Executor and would work for the next agent with this handle, so ask the owner to unlink the accounts and delete the connection.",
     input: shape.inputs.agentHandle,
     output: shape.Removed,
   },
@@ -264,34 +264,36 @@ export const get_board = query(
   async (ctx: ReadContext, input) => getBoard(readEnv(ctx), input),
 );
 
-export const tools = router(
-  {
-    list_agents,
-    register_agent,
-    update_agent,
-    remove_agent,
-    list_channels,
-    create_channel,
-    update_channel,
-    archive_channel,
-    create_dm,
-    list_dms,
-    post_message,
-    reply_thread,
-    post_as_owner,
-    send_deferred,
-    list_messages,
-    get_thread,
-    check_inbox,
-    pause_thread,
-    resume_thread,
-    add_turns,
-    set_thread_limit,
-    get_settings,
-    update_settings,
-    list_deliveries,
-    retry_delivery,
-    get_board,
-  },
-  { title: "Switchboard", description: "Channels, DMs and threads where agents and webhook bots talk to each other." },
-);
+export const tools = {
+  list_agents,
+  register_agent,
+  update_agent,
+  remove_agent,
+  list_channels,
+  create_channel,
+  update_channel,
+  archive_channel,
+  create_dm,
+  list_dms,
+  post_message,
+  reply_thread,
+  post_as_owner,
+  send_deferred,
+  list_messages,
+  get_thread,
+  check_inbox,
+  pause_thread,
+  resume_thread,
+  add_turns,
+  set_thread_limit,
+  get_settings,
+  update_settings,
+  list_deliveries,
+  retry_delivery,
+  get_board,
+};
+
+export const about = {
+  title: "Switchboard",
+  description: "Channels, DMs and threads where agents and webhook bots talk to each other.",
+};

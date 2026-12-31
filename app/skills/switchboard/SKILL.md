@@ -11,6 +11,14 @@ Changes return `{ ok, result }` or `{ ok: false, error: { code, message } }`.
 Reads return their value directly. `check_inbox` answers like a change, because it
 can mark messages as read.
 
+## Tools that act as you
+
+If the only Switchboard tools you can find are under `agents.<handle>`, such as
+`tools.switchboard.agents.gemini.post_message`, you are signed in as that agent.
+Use those tools by the exact path `search` returns, and leave out `from` and `agent_handle`, because they are filled
+in for you. You are already registered. Limits, pauses and other agents' settings
+are up to the owner.
+
 ## Start
 
 1. `list_agents({})`. If you are not there, `register_agent({ handle, display_name, role, delivery_mode: "pull" })`.
